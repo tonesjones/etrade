@@ -58,7 +58,7 @@ from get_portfolio import (
     term_from_lot,
 )
 from market_data import load_technicals
-from portfolio_policy import active_policy, load_policy, set_active_policy
+from portfolio_policy import active_policy, combine_share_classes, load_policy, set_active_policy
 from trim_rules import (
     TrimReview,
     format_risk_signals,
@@ -763,7 +763,7 @@ def format_observable_reviews(harvest_reviews: list[dict], breaches: list[dict])
         )
     for holding in breaches:
         lines.append(
-            f"- **{holding['symbol']} — concentration review:** "
+            f"- **{'+'.join(holding['symbols'])} — concentration review:** "
             f"{fmt_weight(holding['weight'])} exceeds the "
             f"{active_policy().single_name_cap_pct:g}% soft maximum."
         )
@@ -917,7 +917,7 @@ def briefing_output_policy(
         add_reason(symbol, "weight moved ≥ 0.5 pp since last snapshot", 6)
     for symbol in sorted(observation_changes):
         add_reason(symbol, "quantity or lot change since last snapshot", 5)
-    for h in holdings:
+    for h in combine_share_classes(holdings):
         if not is_cash_symbol(h["symbol"]) and cap - NEAR_LIMIT_PP <= h["weight"] <= cap:
             add_reason(h["symbol"], f"within {NEAR_LIMIT_PP:g} pp of {cap:g}% single-name limit", 2)
     # Losses qualify every day; size alone qualifies only on a decision day.
@@ -950,13 +950,13 @@ def min_cut_to_cap(mv: float, total: float, cap_pct: float) -> float:
 
 def format_constraint_math(holdings, grand_total: float, cluster_mv: float) -> str:
     lines = []
-    for h in holdings:
+    for h in combine_share_classes(holdings):
         if is_cash_symbol(h["symbol"]) or h["weight"] <= active_policy().single_name_cap_pct:
             continue
         cut = min_cut_to_cap(h["market_value"], grand_total, active_policy().single_name_cap_pct)
         new_w = (h["market_value"] - cut) / grand_total * 100 if grand_total else 0
         lines.append(
-            f"- **{h['symbol']}** {fmt_weight(h['weight'])}: "
+            f"- **{'+'.join(h['symbols'])}** {fmt_weight(h['weight'])}: "
             f"min **{fmt_money(cut)}** to restore {active_policy().single_name_cap_pct:g}% "
             f"(→ {fmt_weight(new_w)}). Larger is optional."
         )
@@ -1062,7 +1062,7 @@ def format_marginal_10k(
     overweight = next(
         (
             h
-            for h in holdings
+            for h in combine_share_classes(holdings)
             if not is_cash_symbol(h["symbol"])
             and h["market_value"] / grand_total * 100 > active_policy().single_name_cap_pct
         ),
@@ -1169,7 +1169,7 @@ def build_briefing(
 
     breaches = [
         h
-        for h in holdings
+        for h in combine_share_classes(holdings)
         if h["weight"] > policy.single_name_cap_pct and not is_cash_symbol(h["symbol"])
     ]
 

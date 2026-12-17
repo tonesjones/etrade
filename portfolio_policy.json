@@ -23,11 +23,12 @@
   "cash_symbols":["CASH", "SGOV", "BIL", "SGOVX"],
   "sleeves": {
     "direct_ai_semi": ["AMD", "MU", "NVDA", "TSM", "CRWV", "NBIS"],
-    "broad_ai_cycle": ["AMD", "MU", "NVDA", "TSM", "CRWV", "NBIS", "GOOGL", "MSFT", "META", "AMZN", "CEG"],
+    "broad_ai_cycle": ["AMD", "MU", "NVDA", "TSM", "CRWV", "NBIS", "GOOGL", "GOOG", "MSFT", "META", "AMZN", "CEG"],
     "crypto": ["BMNR", "ETHA"],
     "payments": ["MA"],
     "broad_index": ["VOO"]
   },
+  "share_classes": {"GOOG": "GOOGL"},
   "aliases": {
     "CRWV": "CoreWeave",
     "NBIS": "Nebius",
