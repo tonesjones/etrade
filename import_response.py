@@ -367,19 +367,21 @@ def _check_hard_cap_after_buys(checks, buys, weights, policy, context, as_of_dat
     approved = approved_exceptions(context, as_of_date.isoformat())
     index_funds = set(policy.sleeves["broad_index"])
     for ticker in sorted({buy["ticker"] for buy in buys} - index_funds):
-        after = weights["tickers"].get(ticker, {}).get("after", 0.0)
+        issuer = policy.issuer_of(ticker)
+        after = weights["issuers_after"].get(issuer, 0.0)
         if after <= rules.single_name_hard_cap_pct:
             continue
-        if ("HARD_CAP", ticker) in approved:
+        exception = approved.get(("HARD_CAP", issuer)) or approved.get(("HARD_CAP", ticker))
+        if exception:
             checks.warn(
                 "hard_cap_exception_used",
                 f"{ticker} would be {after:.2f}% after the trades; the owner approved a "
-                f"hard-cap exception until {approved[('HARD_CAP', ticker)]['approved_until']}",
+                f"hard-cap exception until {exception['approved_until']}",
             )
             continue
         checks.error(
             "hard_cap_exceeded_by_buy",
-            f"buying {ticker} leaves it at {after:.2f}% after the trades, above the "
+            f"buying {ticker} leaves {issuer} at {after:.2f}% after the trades, above the "
             f"{rules.single_name_hard_cap_pct:g}% hard cap",
         )
 
@@ -660,6 +662,7 @@ def _check_wash_sales(checks, sells, buys, results, as_of) -> None:
     by_symbol = {
         h["symbol"]: h for account in results for h in account["holdings"]
     }
+    issuer_of = active_policy().issuer_of
     for sell in sells:
         rec = sell["record"]
         gain = rec.get("realized_gain")
@@ -668,16 +671,25 @@ def _check_wash_sales(checks, sells, buys, results, as_of) -> None:
         tid, ticker = sell["id"], sell["ticker"]
         underlying = underlying_of(ticker, by_symbol)
         for buy in buys:
-            if underlying_of(buy["ticker"], by_symbol) == underlying:
+            bought = underlying_of(buy["ticker"], by_symbol)
+            if bought == underlying:
                 checks.error(
                     "wash_sale_buy_in_proposal",
                     f"{tid}: sells {ticker} at a loss of {_money(gain)} while {buy['id']} buys "
                     f"{ticker} in {buy['account_label']}: wash sale",
                 )
+            elif issuer_of(bought) == issuer_of(underlying):
+                checks.warn(
+                    "wash_sale_possible",
+                    f"{tid}: POSSIBLE wash sale: sells {ticker} at a loss of {_money(gain)} while "
+                    f"{buy['id']} buys {buy['ticker']}, another share class of the same company, "
+                    f"in {buy['account_label']}",
+                )
         recent = []
         for account in results:
             for holding in account["holdings"]:
-                if underlying_of(holding["symbol"], by_symbol) != underlying:
+                held = underlying_of(holding["symbol"], by_symbol)
+                if issuer_of(held) != issuer_of(underlying):
                     continue
                 for i, lot in enumerate(_lots_of(holding)):
                     if lot.get("acquired") is None:
@@ -696,14 +708,15 @@ def _check_wash_sales(checks, sells, buys, results, as_of) -> None:
         if recent:
             checks.warn(
                 "wash_sale_possible",
-                f"{tid}: POSSIBLE wash sale: {ticker} was bought within 30 days before "
+                f"{tid}: POSSIBLE wash sale: {ticker}, or a security treated as "
+                "possibly identical, was bought within 30 days before "
                 f"the data date ({'; '.join(recent)})",
             )
         checks.warn(
             "wash_sale_verify",
             f"{tid}: loss sale of {ticker} ({_money(gain)}). Owner must verify: {ticker} "
-            "purchases in the 30 days after the sale, spouse accounts, dividend reinvestment, "
-            "and other brokers",
+            "(any share class) purchases in the 30 days after the sale, spouse accounts, "
+            "dividend reinvestment, and other brokers",
         )
 
 
@@ -761,23 +774,29 @@ def _check_weights(checks, sells, buys, grand_total, policy, results):
                 f"{w_before['direct_ai_semi']:.2f}% before and {w_after['direct_ai_semi']:.2f}% "
                 f"after (no-add limit {limit:g}%)",
             )
+
+    def pct(value: float) -> float:
+        return value / grand_total * 100 if grand_total else 0.0
+
     cap = policy.single_name_cap_pct
+    issuers_after: dict[str, float] = {}
+    for symbol, value in after.items():
+        issuer = policy.issuer_of(symbol)
+        issuers_after[issuer] = issuers_after.get(issuer, 0.0) + pct(value)
     for ticker in sorted({b["ticker"] for b in buys}):
-        weight = w_after["tickers"].get(ticker, 0.0)
+        weight = issuers_after.get(policy.issuer_of(ticker), 0.0)
         if weight > cap:
             checks.warn(
                 "single_name_cap_exceeded",
                 f"{ticker} would be {weight:.2f}% after the trades (single-name cap {cap:g}%)",
             )
 
-    def pct(value: float) -> float:
-        return value / grand_total * 100 if grand_total else 0.0
-
     return {
         "total_value": grand_total,
         "tickers": {
             t: {"before": w_before["tickers"][t], "after": w_after["tickers"][t]} for t in traded
         },
+        "issuers_after": issuers_after,
         "sleeves": {
             name: {"before": w_before[name], "after": w_after[name]}
             for name in ("direct_ai_semi", "broad_ai_cycle")

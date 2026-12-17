@@ -21,7 +21,7 @@ from pathlib import Path
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
 from get_portfolio import account_tail, fmt_signed_money, is_cash_symbol, term_from_lot
 from market_data import MARKET_SYMBOLS, MAX_CLOSE_AGE_DAYS, Technicals, is_stale
-from portfolio_policy import TrimRules, active_policy
+from portfolio_policy import TrimRules, active_policy, combine_share_classes
 
 _DATED_WEIGHTS = re.compile(r"^weights_(\d{4}-\d{2}-\d{2})\.json$")
 # A one-step price move past 60% (or 1/0.6) with market value within 80% (or 1/0.8)
@@ -405,26 +405,33 @@ def review(
 
     index_funds = set(policy.sleeves["broad_index"])
     target = rules.rebalance_target_pct
-    for h in holdings:
-        symbol = h["symbol"]
-        if is_cash_symbol(symbol) or " " in symbol or symbol in index_funds:
-            continue
+
+    def reviewable(symbol):
+        return not (is_cash_symbol(symbol) or " " in symbol or symbol in index_funds)
+
+    for h in combine_share_classes([h for h in holdings if reviewable(h["symbol"])]):
+        symbol, name = h["symbol"], "+".join(h["symbols"])
         excess = h["market_value"] - grand_total * target / 100
         if h["weight"] > rules.single_name_hard_cap_pct:
             binding(
-                "HARD_CAP", symbol, (symbol,), excess,
-                f"{symbol} is {fmt_weight(h['weight'])}, above the "
+                "HARD_CAP", symbol, h["symbols"], excess,
+                f"{name} is {fmt_weight(h['weight'])}, above the "
                 f"{rules.single_name_hard_cap_pct:g}% hard cap. Sell at least "
                 f"**{fmt_money(excess)}** to return to {target:g}%.",
             )
         elif excess > 0 and not _recent(answered.get(("REBALANCE", symbol)), today,
                                         rules.repeat_days):
             found.append((
-                "REBALANCE", symbol, (symbol,), 0.0, excess,
-                f"{symbol} is {fmt_weight(h['weight'])}, above the {target:g}% target. "
+                "REBALANCE", symbol, h["symbols"], 0.0, excess,
+                f"{name} is {fmt_weight(h['weight'])}, above the {target:g}% target. "
                 f"Selling {fmt_money(excess)} would bring it back to {target:g}%. "
                 "TRIM (you size it) or HOLD.",
             ))
+
+    for h in holdings:
+        symbol = h["symbol"]
+        if not reviewable(symbol):
+            continue
         tech = technicals.get(symbol)
         hits = stretch_hits(tech, rules) if tech and not is_stale(tech, as_of.date()) else []
         if (

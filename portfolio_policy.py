@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -81,6 +81,31 @@ class PortfolioPolicy:
     marginal_examples: tuple[tuple[str, str | None, str], ...]
     max_focus_names: int = 8
     trim_rules: TrimRules | None = None
+    share_classes: dict[str, str] = field(default_factory=dict)
+
+    def issuer_of(self, symbol: str) -> str:
+        """The main ticker of the company behind a share class; other symbols map to themselves."""
+        return self.share_classes.get(symbol, symbol)
+
+
+def combine_share_classes(holdings: list[dict]) -> list[dict]:
+    """One row per company for the single-name limits, with the tickers held in ``symbols``.
+
+    Only symbol, symbols, market_value and weight are meaningful on a combined row.
+    """
+    policy = active_policy()
+    groups: dict[str, list[dict]] = {}
+    for holding in holdings:
+        groups.setdefault(policy.issuer_of(holding["symbol"]), []).append(holding)
+    return [
+        {
+            "symbol": issuer if len(rows) > 1 else rows[0]["symbol"],
+            "symbols": tuple(h["symbol"] for h in rows),
+            "market_value": sum(h["market_value"] for h in rows),
+            "weight": sum(h.get("weight") or 0.0 for h in rows),
+        }
+        for issuer, rows in groups.items()
+    ]
 
 
 def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
@@ -130,6 +155,9 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
         marginal_examples=tuple(examples),
         max_focus_names=max_focus_names,
         trim_rules=load_trim_rules(raw.get("trim_rules")),
+        share_classes={
+            str(k).upper(): str(v).upper() for k, v in (raw.get("share_classes") or {}).items()
+        },
     )
 
 

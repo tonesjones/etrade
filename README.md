@@ -195,6 +195,8 @@ The deltas compare against the most recent earlier calendar day, not an earlier 
 
 The briefing math and most of the prompt's instructions read `portfolio_policy.json`. When a cap, sleeve, or threshold changes, edit that file, not the Python. `--policy path.json` makes `build_briefing_prompt.py`, `get_portfolio.py`, or `import_response.py` load a different policy file. `schema_version` must stay `1`. The loader stops if a required sleeve is missing.
 
+`share_classes` maps a second share class to the company's main ticker, for example `"GOOG": "GOOGL"`. The single-name limits add the classes together, and the import warns about a possible wash sale when you sell one class at a loss and buy the other. List each class in the sleeves separately.
+
 | Key | Effect |
 |-----|--------|
 | `single_name_cap_pct` | Soft maximum weight for one liquid name. A breach gets a minimum-dollar cut. |
