@@ -1,0 +1,65 @@
+# Changelog
+
+Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
+
+## 2026-12-19: Daily packet for the Duet stocks channel
+
+The daily routine is now: run `.\daily.cmd`, paste the packet into your Duet stocks channel, and read the reply there. The script decides what needs attention, and the model researches only that.
+
+### Added
+
+- `.\daily.cmd --instructions` copies the standing channel instructions: the role, your limits, the tax and wash-sale rules, the reply format, and your owner profile. It needs no E\*TRADE login. (#14)
+- `.\daily.cmd --full` copies the instructions and the daily packet together, for a new channel or when the model drifts. (#14)
+- Alerts in the packet's Act today section: hard cap, sleeve ceiling, stretched winner, big move, drawdown step, position change, a loss or gain lot that turns long-term soon, and the December harvest window. Each alert is marked `NEW` or `ongoing since <date>`. (#14)
+- `owner_profile.preferences` in `portfolio_context.json` for standing rules the instructions carry to the model. (#14)
+- A watchlist in `portfolio_context.json`. The packet lists watchlist names that fall into the buy zone set by `buy_zone` in `portfolio_policy.json`. (#15)
+- Policy keys `lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`, and `buy_zone`. (#14, #15)
+- The `refresh-stock-plan` skill for Claude Code, which reads the Synopsys stock-plan lots from your logged-in E\*TRADE page. (#16)
+
+### Changed
+
+- `daily.cmd` builds the packet, copies it, and exits. It no longer waits for a reply. (#13)
+- The packet is data only, about a fifth of the old prompt's size. (#14)
+- `harvest_loss_dollars` is now -1000, so a small loss never raises an alert. (#14)
+- A single name between the soft limit and the hard cap is an ongoing line, not a required review. (#14)
+
+### Removed
+
+- The reply import: `reply.cmd`, `import_response.py`, the vault notes, proposal tracking, the Actions JSON block, and the briefing ID. (#13)
+- The focus and monitor lists, the decision history in the prompt, the $10k example table, and the constraint math. (#14)
+- Policy keys `max_focus_names`, `marginal_examples`, `material_loss_dollars`, `material_loss_pct`, `analyze_weight_floor_pct`, and the `trim_rules` keys `repeat_days`, `sleeve_breach_enforce_days`, and `rebalance_target_pct`. (#14)
+
+The tag `before-duet-pivot` marks the code before these changes.
+
+## 2026-12-19: Share classes count together
+
+- The single-name limits add the share classes of one company, such as GOOG and GOOGL. (#12)
+
+## 2026-11-12: Executed proposals
+
+- Each build marked earlier proposals as executed from E\*TRADE transactions or position changes. Removed on 2026-12-19. (#11)
+
+## 2026-11-05: Concentration rules and technicals
+
+- Tiingo end-of-day technicals, stretched-winner reviews, binding sleeve and hard-cap limits, and a market regime from the model. (#9)
+- The importer rejected malformed replies, and the briefing ID covered the rules a reply was checked against. (#10)
+
+## 2026-11-02: One-window daily.cmd
+
+- `daily.cmd` authorized, built the prompt, and imported the copied reply in one window. The offline build was removed. (#6, #7, #8)
+
+## 2026-10-27: Reply import and the vault
+
+- `reply.cmd` imported replies and saved each one to the Obsidian vault. The focus list got a size cap. (#5)
+
+## 2026-10-21: Audit fixes and the stock-plan supplement
+
+- Fixes from the daily-briefing audit, and the manual Synopsys stock-plan supplement. (#4)
+
+## 2026-10-02: Reply contract
+
+- The prompt asked for an Actions JSON block, and a validator checked each reply against the account data. (#1, #2, #3)
+
+## 2026-09-27: Research-first prompt
+
+- The prompt was rewritten around web research and one focus list.

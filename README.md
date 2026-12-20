@@ -6,6 +6,33 @@ The project is read-only. It never places, previews, or cancels orders. You plac
 
 The packet carries E\*TRADE's cost and P/L data, and marks taxable lots ST (held one year or less) or LT (held more than one year). IRA and Roth accounts show P/L, but the packet doesn't treat their sales as capital-gains events. It also computes two concentration weights: the direct AI and semiconductor sleeve, and the broader AI-cycle sleeve.
 
+## Daily workflow
+
+Before the first run, finish [Set up once](#set-up-once).
+
+1. Open the project folder in File Explorer, for example `C:\TestCode\Etrade`.
+2. Open PowerShell in the folder: type `powershell` in the File Explorer address bar and press Enter.
+3. Build today's packet:
+
+   ```powershell
+   .\daily.cmd
+   ```
+
+4. If the window shows an E\*TRADE authorization link, open the link, log in, and authorize the app. Then paste the verification code into the window and press Enter. You do this once a day, because the tokens expire at midnight US Eastern.
+5. Wait for the line `The packet is on your clipboard.`
+6. Paste the packet into your Duet stocks channel and send it.
+7. Read the reply in Duet. Place any trade yourself in E\*TRADE. The reply is a proposal, not an approved trade.
+
+You can also double-click `daily.cmd` in File Explorer. The window closes when the run ends, so run it from PowerShell when you need to read an error.
+
+### Start a new Duet channel
+
+The daily packet holds only data. The standing instructions tell the model what to do with it, and you paste them into a channel once.
+
+- For the first message in a new channel, run `.\daily.cmd --full` instead of `.\daily.cmd`. It copies the instructions, a `---` line, and the packet.
+- To copy only the instructions, run `.\daily.cmd --instructions`. It needs no E\*TRADE login. Use it to pin the instructions to the channel, if Duet lets you.
+- Copy the instructions again after you change `portfolio_policy.json` or `portfolio_context.json`, or after you pull an update. If the replies stop following the reply format, paste with `--full` again.
+
 ## Set up once
 
 1. Create a virtual environment and install the dependencies. `daily.cmd` expects the environment at `.venv`.
@@ -31,43 +58,21 @@ The packet carries E\*TRADE's cost and P/L data, and marks taxable lots ST (held
    ETRADE_DEV=false
    ```
 
-4. To turn on the stretched-winner alerts, add a free Tiingo key. Sign up at [tiingo.com](https://www.tiingo.com), copy the API token from your account page, and add it to `.env`:
+4. To turn on the technicals, add a free Tiingo key. The stretched-winner alerts, the Market lines, and the watchlist buy zones need them. Sign up at [tiingo.com](https://www.tiingo.com), copy the API token from your account page, and add it to `.env`:
 
    ```env
    TIINGO_API_KEY=...
    ```
 
-   Each live build fetches about 400 days of daily closes per held ticker, plus SPY, QQQ and SMH. It caches them for the day in `briefings/prices/`. From those closes it computes the 50- and 200-day averages, RSI, and the distance from the 52-week high. The key goes in a request header, never in the URL. Without a key, the build still runs. The packet then shows a "Technicals missing" line, and no stretched alert fires.
+   Each live build fetches about 400 days of daily closes per held ticker, plus SPY, QQQ and SMH. It caches them for the day in `briefings/prices/`. From those closes it computes the 50- and 200-day averages, RSI, and the distance from the 52-week high. The key goes in a request header, never in the URL. Without a key, the build still runs. The packet then shows a "Technicals missing" line, and no stretched alert or buy zone appears.
 
-5. Run `.\daily.cmd --instructions` and `.\daily.cmd` as described in [Daily workflow](#daily-workflow). It prompts you to authorize the app when needed.
+5. Optional: copy `portfolio_context.example.json` to `portfolio_context.json` and fill in your owner profile, preferences, and watchlist. See [Keep your profile and research between days](#keep-your-profile-and-research-between-days).
+
+6. Create your Duet stocks channel, run `.\daily.cmd --full`, and paste the result as the channel's first message. See [Start a new Duet channel](#start-a-new-duet-channel).
 
 The scripts pull every active account by default. To pull one account only, set `ETRADE_ACCOUNT_ID_KEY` in `.env`.
 
-## Daily workflow
-
-Run these from PowerShell in the project folder, or double-click `daily.cmd` in File Explorer.
-
-1. Once per channel, copy the standing instructions and paste them into the Duet stocks channel:
-
-   ```powershell
-   .\daily.cmd --instructions
-   ```
-
-   This step needs no E\*TRADE login and makes no network call. Run it again when `portfolio_policy.json` or your owner profile changes.
-
-2. Each day you want a briefing, build the packet and paste it into the channel:
-
-   ```powershell
-   .\daily.cmd
-   ```
-
-   If today's E\*TRADE tokens are missing or expired, the script opens the authorization page in your browser. Log in, authorize the app, and paste the verification code into the window. Then the script builds the packet from your live positions and copies it.
-
-3. Read the reply in Duet. Place any trade yourself in E\*TRADE. The reply is a proposal, not an approved trade.
-
-For a new channel, or if the model drifts from the instructions, run `.\daily.cmd --full`. It copies the instructions and the packet together.
-
-### What the packet contains
+## What the packet contains
 
 The packet is data only. A section with nothing in it is left out, except Act today, Holdings, Cash to deploy, and Market. Watchlist in a buy zone appears only when a watchlist name is in the zone or has no price data.
 
@@ -101,7 +106,7 @@ Positions and names under `analyze_market_value_floor` don't raise `stretched`, 
 
 `briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. A key that no longer applies is dropped.
 
-### Authorize again after token expiry
+## Authorize again after token expiry
 
 Authorization saves the access token pair and `ETRADE_AUTH_DATE` to `.env` without printing the token values. Later runs on the same US Eastern day skip the login.
 
@@ -114,13 +119,13 @@ E\*TRADE access tokens expire at midnight US Eastern. If E\*TRADE rejects tokens
 
 If authorization or the build fails, the launcher stops. A failed run leaves the clipboard unchanged, so don't send its existing contents as a new packet.
 
-### Troubleshooting
+## Troubleshooting
 
 - **You need to inspect the raw positions.** With valid tokens, `python get_portfolio.py` saves a per-account dump to `briefings/portfolio_YYYY-MM-DD.txt` and copies it to the clipboard. Don't paste it into the model.
 
 The `python` commands in this README assume you activated `.venv`. The `.cmd` launcher selects that environment itself.
 
-### Get updates
+## Get updates
 
 The default branch is `master`.
 
@@ -128,7 +133,7 @@ The default branch is `master`.
 git pull origin master
 ```
 
-After you pull, run `.\daily.cmd --instructions` and paste the result into the channel, so it carries the current wording.
+After you pull, read [CHANGELOG.md](CHANGELOG.md) for what changed. Then run `.\daily.cmd --instructions` and paste the result into the channel, so it carries the current wording.
 
 ## What each command writes
 
@@ -252,6 +257,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | File | Purpose |
 |------|---------|
 | `daily.cmd` | Launcher. Authorizes when needed, builds the packet, and copies it. `--instructions` and `--full` pick other outputs. |
+| `CHANGELOG.md` | Changes that affect how you run the briefing, newest first. |
 | `daily_briefing.py` | Runs authorization and the live build for `daily.cmd`. |
 | `build_briefing_prompt.py` | Builds the packet from live E\*TRADE data, or renders the standing instructions. |
 | `alerts.py` | Computes alerts and ongoing conditions, and tracks first-seen dates. |
