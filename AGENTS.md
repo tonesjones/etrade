@@ -8,6 +8,6 @@ Include this manual supplement in combined exposure calculations when relevant. 
 
 Follow the README's Daily workflow. `.\daily.cmd` authorizes when needed, builds the daily packet, and copies it to the clipboard. `.\daily.cmd --instructions` copies the standing instructions without any login or network call. `.\daily.cmd --full` copies both. The owner pastes them into the Duet stocks channel. This command can authorize API access and fetch live data, so it is not a routine code-verification command.
 
-The model's reply is a proposal. The owner places any trade manually in E*TRADE. Keep credentials and private portfolio output out of commits.
+The model's reply is a proposal. The owner places any trade manually in E*TRADE. Keep credentials and private portfolio output out of commits. Never put real portfolio values, weights or dollar amounts in tracked files, commit messages or PR text. Use placeholders.
 
 For code changes, use the existing environment to run `ruff check .` and `python -m unittest discover -s tests -v`. Do not run the live daily workflow merely to verify documentation.
