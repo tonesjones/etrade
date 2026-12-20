@@ -235,12 +235,7 @@ class PolicySwapTests(unittest.TestCase):
         )
         previous = portfolio_policy.set_active_policy(tighter)
         try:
-            text = briefing.format_constraint_math(
-                [{"symbol": "A", "market_value": 50.0, "weight": 5.0}], 1000.0, 0.0
-            )
-            # $50 of a $1,000 book under a 1% cap → minimum cut $40.
-            self.assertIn("$40", text)
-            self.assertIn("restore 1%", text)
+            self.assertIn("**1%**", briefing.render_instructions({}))
             self.assertIs(portfolio_policy.POLICY, tighter)
         finally:
             portfolio_policy.set_active_policy(previous)

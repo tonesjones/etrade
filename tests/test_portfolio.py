@@ -341,111 +341,6 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertIn("10+ years", briefing.format_owner_profile(context))
         self.assertIn("FCF yield above 4%", briefing.format_research_records(context))
 
-    def test_prompt_separates_cash_components(self):
-        as_of = datetime(2026, 8, 12, 16, 0, tzinfo=ET)
-        holdings = SGOV_AND_CASH()
-        with patch.object(briefing, "load_portfolio_context", return_value=({}, "_No context._")):
-            prompt = briefing.build_prompt(
-                holdings,
-                [
-                    {
-                        "label": "Brokerage (…7810)",
-                        "total": 1000.0,
-                        "tax_bucket": "taxable",
-                    }
-                ],
-                1000.0,
-                as_of,
-                "unused",
-                results=[],
-            )
-        self.assertIn("**Cash composition:** SGOV $900, CASH $100", prompt)
-
-    def test_unchanged_snapshot_is_a_routine_day(self):
-        as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
-        prior_as_of = datetime(2026, 9, 17, 16, 0, tzinfo=ET)
-        holdings = SGOV_AND_CASH()
-        prior_weights = briefing.snapshot_dict(
-            holdings,
-            {
-                "grand_total": 1000.0,
-                "cluster_w": 0.0,
-                "broad_w": 0.0,
-                "cash_w": 100.0,
-                "top5_w": 100.0,
-                "breaches": [],
-            },
-            prior_as_of,
-        )
-        prior_observation = briefing.observation_snapshot_dict(
-            [], [], [], prior_as_of
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            briefings = root / "briefings"
-            prompts = root / "prompts"
-            briefings.mkdir()
-            prompts.mkdir()
-            (briefings / "weights_2026-09-17.json").write_text(
-                json.dumps(prior_weights), encoding="utf-8"
-            )
-            (briefings / "observations_2026-09-17.json").write_text(
-                json.dumps(prior_observation), encoding="utf-8"
-            )
-            with (
-                patch.object(briefing, "BRIEFINGS_DIR", briefings),
-                patch.object(briefing, "OUT_DIR", prompts),
-                patch.object(briefing, "load_portfolio_context", return_value=({}, "_None_")),
-            ):
-                prompt = briefing.build_prompt(
-                    holdings,
-                    [{"label": "Brokerage (…7810)", "total": 1000.0, "tax_bucket": "taxable"}],
-                    1000.0,
-                    as_of,
-                    "unused",
-                    results=[],
-                )
-        self.assertIn("**Output mode:** ROUTINE DAY", prompt)
-
-    def test_weight_change_makes_a_decision_day(self):
-        as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
-        prior_as_of = datetime(2026, 9, 17, 16, 0, tzinfo=ET)
-        holding = consolidated("AMD", 100_000.0, 100.0, **AMD_ONLY)
-        prior_weights = briefing.snapshot_dict(
-            [{**holding, "weight": 90.0, "market_value": 90_000.0}],
-            {
-                "grand_total": 100_000.0,
-                "cluster_w": 90.0,
-                "broad_w": 90.0,
-                "cash_w": 10.0,
-                "top5_w": 90.0,
-                "breaches": ["AMD"],
-            },
-            prior_as_of,
-        )
-        policy = briefing.briefing_output_policy(
-            [holding],
-            [],
-            [holding],
-            briefing.snapshot_dict(
-                [holding],
-                {
-                    "grand_total": 100_000.0,
-                    "cluster_w": 100.0,
-                    "broad_w": 100.0,
-                    "cash_w": 0.0,
-                    "top5_w": 100.0,
-                    "breaches": ["AMD"],
-                },
-                as_of,
-            ),
-            prior_weights,
-            {"positions": [], "reviews": []},
-            {"positions": [], "reviews": []},
-        )
-        self.assertEqual(policy.mode, "DECISION DAY")
-        self.assertIn("AMD", policy.material_symbols)
-
     def test_harvest_flag_uses_policy_cutoff(self):
         as_of = datetime(2026, 8, 12, tzinfo=ET)
 
@@ -518,15 +413,16 @@ class BriefingPolicyTests(unittest.TestCase):
         snap = briefing.parse_snapshot_from_prompt(text)
         self.assertAlmostEqual(snap["cash_w"], 6.1)
 
-    def test_prompt_wires_policy_values_and_hides_raw_data(self):
+    def test_instructions_wire_policy_values_and_packet_hides_raw_data(self):
         as_of = datetime(2026, 8, 12, 16, 0, tzinfo=ET)
         holdings = [consolidated("AMD", 100_000.0, 100.0, **AMD_ONLY)]
         with tempfile.TemporaryDirectory() as directory:
             with (
                 patch.object(briefing, "BRIEFINGS_DIR", Path(directory)),
                 patch.object(briefing, "OUT_DIR", Path(directory)),
+                patch.object(briefing, "load_manual_holdings", return_value=None),
             ):
-                prompt = briefing.build_prompt(
+                packet = briefing.build_packet(
                     holdings,
                     [
                         {"label": "Brokerage (…7810)", "total": 100_000.0, "tax_bucket": "taxable"},
@@ -537,23 +433,14 @@ class BriefingPolicyTests(unittest.TestCase):
                     "**Portfolio (live from E*TRADE – should not be pasted)**",
                     results=[],
                 )
-        extras = [
-            s for s in POLICY.sleeves["broad_ai_cycle"] if s not in POLICY.sleeves["direct_ai_semi"]
-        ]
-        self.assertIn("Broad AI-cycle liquid (direct + " + " ".join(extras) + ")", prompt)
-        self.assertIn("Crypto (" + " ".join(POLICY.sleeves["crypto"]) + ")", prompt)
-        self.assertIn("Payments (" + " ".join(POLICY.sleeves["payments"]) + ")", prompt)
-        self.assertIn("Broad index (" + " ".join(POLICY.sleeves["broad_index"]) + ")", prompt)
-        self.assertIn(f"sleeve toward **{POLICY.risk_off_glide_pct:g}%**", prompt)
-        self.assertIn(
-            f"weight ≥ {POLICY.analyze_weight_floor_pct:g}%",
-            prompt,
-        )
-        self.assertIn("$10k purchase examples are unavailable", prompt)
-        # The raw per-account dump and empty accounts must not leak into the prompt.
-        self.assertNotIn("Portfolio (live from E*TRADE", prompt)
-        self.assertNotIn("9627", prompt)
-        self.assertIn("7810", prompt)
+        instructions = briefing.render_instructions({})
+        self.assertIn(f"toward **{POLICY.risk_off_glide_pct:g}%**", instructions)
+        self.assertIn(f"**{POLICY.cluster_do_not_increase_pct:g}%**", instructions)
+        for symbol in POLICY.sleeves["direct_ai_semi"]:
+            self.assertIn(symbol, instructions)
+        # The raw per-account dump and empty accounts must not leak into the packet.
+        self.assertNotIn("Portfolio (live from E*TRADE", packet)
+        self.assertNotIn("9627", packet)
 
     def test_consolidate_hides_gain_pct_when_any_gain_is_unknown(self):
         results = [
@@ -592,146 +479,6 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertIsNone(holdings[0]["total_gain"])
         self.assertIsNone(holdings[0]["total_gain_pct"])
 
-    def test_marginal_10k_top_five_excludes_cash_source(self):
-        # Cash is not concentration: moving $10k of SGOV into VOO (already top-5)
-        # raises non-cash top-5 by the full $10k / $165k.
-        holdings = [
-            {"symbol": "SGOV", "market_value": 50_000.0},
-            {"symbol": "VOO", "market_value": 40_000.0},
-            {"symbol": "AAA", "market_value": 30_000.0},
-            {"symbol": "BBB", "market_value": 20_000.0},
-            {"symbol": "CCC", "market_value": 15_000.0},
-            {"symbol": "DDD", "market_value": 10_000.0},
-        ]
-        total = sum(h["market_value"] for h in holdings)
-        table = briefing.format_marginal_10k(
-            holdings,
-            total,
-            cluster_mv=0.0,
-            broad_mv=0.0,
-            cash_mv=50_000.0,
-            results=[
-                {
-                    "label": "Brokerage (…7810)",
-                    "holdings": [{"symbol": "SGOV", "market_value": 50_000.0}],
-                }
-            ],
-        )
-        voo_row = next(line for line in table.splitlines() if line.startswith("| VOO |"))
-        self.assertEqual(voo_row.split("|")[5].strip(), "+6.06 pp")
-
-    def test_taxable_review_is_not_hidden_by_ira_gain(self):
-        results = [
-            {
-                "label": "Brokerage (…7810)",
-                "tax_bucket": "taxable",
-                "holdings": [
-                    {
-                        "symbol": "ZZZ",
-                        "quantity": 100.0,
-                        "market_value": 6000.0,
-                        "total_gain": -1000.0,
-                    }
-                ],
-            },
-            {
-                "label": "IRA (…6183)",
-                "tax_bucket": "traditional",
-                "holdings": [
-                    {
-                        "symbol": "ZZZ",
-                        "quantity": 100.0,
-                        "market_value": 6000.0,
-                        "total_gain": 3000.0,
-                    }
-                ],
-            },
-        ]
-        reviews = briefing.taxable_harvest_reviews(results)
-        self.assertEqual([row["symbol"] for row in reviews], ["ZZZ"])
-
-        consolidated = [
-            {
-                "symbol": "ZZZ",
-                "market_value": 12_000.0,
-                "weight": 1.0,
-                "total_gain": 2000.0,
-                "total_gain_pct": 20.0,
-                "taxable_mv": 6000.0,
-            }
-        ]
-        rows = briefing.must_analyze_holdings(consolidated, {row["symbol"] for row in reviews})
-        self.assertIn("harvest", rows[0]["analyze_reasons"])
-
-    def test_observed_delta_ignores_price_only_move(self):
-        position = {
-            "account_ref": "abc",
-            "account": "…7810",
-            "symbol": "TE",
-            "quantity": 100.0,
-            "price": 4.33,
-            "lots": [
-                {
-                    "acquired": "2026-06-05",
-                    "quantity": 100.0,
-                    "total_cost": 879.0,
-                    "term_code": 2,
-                }
-            ],
-        }
-        prior = {
-            "date": "2026-08-20",
-            "positions": [position],
-            "reviews": [],
-        }
-        today = {
-            "date": "2026-08-21",
-            "positions": [
-                {
-                    **position,
-                    "price": 4.34,
-                    "lots": [{**position["lots"][0], "term_code": 1}],
-                }
-            ],
-            "reviews": [],
-        }
-        delta = briefing.format_observed_delta(today, prior, "prior.json")
-        self.assertIn("NO EXECUTION DETECTED", delta)
-        self.assertNotIn("QUANTITY_INCREASE", delta)
-        self.assertNotIn("QUANTITY_DECREASE", delta)
-
-    def test_observed_delta_detects_partial_sale(self):
-        prior = {
-            "date": "2026-08-20",
-            "positions": [
-                {
-                    "account_ref": "abc",
-                    "account": "…7810",
-                    "symbol": "TE",
-                    "quantity": 100.0,
-                    "lots": [],
-                }
-            ],
-            "reviews": [],
-        }
-        today = {
-            "date": "2026-08-21",
-            "positions": [
-                {
-                    "account_ref": "abc",
-                    "account": "…7810",
-                    "symbol": "TE",
-                    "quantity": 40.0,
-                    "lots": [],
-                }
-            ],
-            "reviews": [],
-        }
-        delta = briefing.format_observed_delta(today, prior, "prior.json")
-        self.assertIn("QUANTITY_DECREASE", delta)
-        self.assertIn("100 → 40", delta)
-        self.assertIn("execution is not confirmed", delta)
-
     def test_observation_snapshot_hashes_account_key(self):
         secret_key = "secret-account-key"
         snapshot = briefing.observation_snapshot_dict(
@@ -751,8 +498,6 @@ class BriefingPolicyTests(unittest.TestCase):
                     ],
                 }
             ],
-            [],
-            [],
             datetime(2026, 8, 21, tzinfo=ET),
         )
         self.assertNotIn(secret_key, json.dumps(snapshot))
@@ -812,6 +557,17 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertNotIn("…6183", block)
         self.assertEqual(briefing.format_focus_lots(self._amd_two_lot_results(), (), as_of), "")
 
+    def test_preferences_render_as_sub_bullets(self):
+        context = {"owner_profile": {"horizon": "10+ years",
+                                     "preferences": ["Likes cash first", "No margin"]}}
+        text = briefing.format_owner_profile(context)
+        self.assertIn("- **Preferences:**\n  - Likes cash first\n  - No margin", text)
+        self.assertNotIn("Preferences", briefing.format_owner_profile(
+            {"owner_profile": {"horizon": "x"}}))
+        self.assertIn("No margin", briefing.format_context_block(context))
+        research = {"research": {"ABC": {"reviewed_at": "2026-09-07"}}}
+        self.assertIn("| ABC |", briefing.format_context_block(research | context))
+
     def test_blank_owner_profile_counts_as_not_supplied(self):
         blank = {"owner_profile": {"horizon": "", "marginal_tax_rate": "UNKNOWN"}}
         self.assertIn("**Owner profile:** not supplied", briefing.format_context_block(blank))
@@ -819,54 +575,6 @@ class BriefingPolicyTests(unittest.TestCase):
         block = briefing.format_context_block(filled)
         self.assertIn("15+ years", block)
         self.assertNotIn("Decision history", block)
-
-    def test_routine_day_has_one_focus_list_with_reasons(self):
-        as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
-        amd = consolidated("AMD", 20_000.0, 20.0, **AMD_ONLY)
-        voo = consolidated("VOO", 10_000.0, 10.0)
-        snap = briefing.snapshot_dict(
-            [amd, voo],
-            {"grand_total": 100_000.0, "cluster_w": 20.0, "broad_w": 20.0,
-             "cash_w": 0.0, "top5_w": 30.0, "breaches": ["AMD"]},
-            as_of,
-        )
-        observation = {"positions": [], "reviews": []}
-        policy = briefing.briefing_output_policy(
-            [amd, voo], [], [amd], snap, snap, observation, observation
-        )
-        self.assertEqual(policy.mode, "ROUTINE DAY")
-        self.assertEqual(policy.material_symbols, ("AMD",))
-        self.assertEqual(policy.monitor_symbols, ("VOO",))
-        block = briefing.format_focus_block(policy)
-        self.assertIn("**AMD** — above", block)
-        self.assertIn("**Monitor only**", block)
-        self.assertIn("VOO", block.split("**Monitor only**")[1])
-
-    def test_routine_day_keeps_material_losses_and_near_limit_names_in_focus(self):
-        as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
-        cap = POLICY.single_name_cap_pct
-        near = consolidated("MU", 14_500.0, cap - 0.5)
-        loser = consolidated(
-            "ETHA", 10_000.0, 10.0, total_gain=-6_000.0, total_gain_pct=-37.5,
-            taxable_mv=0.0, ira_mv=10_000.0,
-        )
-        steady = consolidated("VOO", 10_000.0, 10.0)
-        holdings = [near, loser, steady]
-        snap = briefing.snapshot_dict(
-            holdings,
-            {"grand_total": 100_000.0, "cluster_w": 0.0, "broad_w": 0.0,
-             "cash_w": 0.0, "top5_w": 34.5, "breaches": []},
-            as_of,
-        )
-        observation = {"positions": [], "reviews": []}
-        policy = briefing.briefing_output_policy(
-            holdings, [], [], snap, snap, observation, observation
-        )
-        self.assertEqual(policy.mode, "ROUTINE DAY")
-        reasons = dict(policy.focus_reasons)
-        self.assertIn(f"within 1 pp of {cap:g}% single-name limit", reasons["MU"])
-        self.assertIn("material loss (-38%)", reasons["ETHA"])
-        self.assertEqual(policy.monitor_symbols, ("VOO",))
 
     def test_lot_table_covers_ira_and_skips_cash(self):
         as_of = datetime(2026, 8, 12, tzinfo=ET)
@@ -921,11 +629,8 @@ class BriefingPolicyTests(unittest.TestCase):
             "single_name_cap_pct": 15.0,
             "cluster_do_not_increase_pct": 38.0,
             "cluster_soft_cap_pct": 40.0,
-            "analyze_weight_floor_pct": 2.5,
             "analyze_market_value_floor": 5000.0,
-            "material_loss_dollars": -5000.0,
-            "material_loss_pct": -20.0,
-            "harvest_loss_dollars": -250.0,
+            "harvest_loss_dollars": -1000.0,
             "risk_off_glide_pct": 35.0,
             "cash_symbols": ["SGOV"],
             "sleeves": {
@@ -942,7 +647,23 @@ class BriefingPolicyTests(unittest.TestCase):
             loaded = load_policy(path)
         self.assertEqual(loaded.st_gain_flag_dollars, 500.0)
         self.assertEqual(loaded.lt_gain_flag_dollars, 2000.0)
-        self.assertGreaterEqual(len(loaded.marginal_examples), 1)
+        self.assertEqual(loaded.lt_soon_days, 14)
+        self.assertEqual(loaded.big_move_pct, 7.0)
+        self.assertEqual(loaded.drawdown_steps_pct, (10.0, 20.0, 30.0))
+
+    def test_bad_alert_policy_values_are_rejected(self):
+        raw = json.loads((Path(__file__).resolve().parents[1] / "portfolio_policy.json")
+                         .read_text(encoding="utf-8"))
+        bad = [("lt_soon_days", 0), ("lt_soon_days", 1.5), ("big_move_pct", 0),
+               ("big_move_pct", True), ("drawdown_steps_pct", []),
+               ("drawdown_steps_pct", [10, -5]), ("drawdown_steps_pct", "10")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.json"
+            for key, value in bad:
+                with self.subTest(key=key, value=value):
+                    path.write_text(json.dumps(raw | {key: value}), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, key):
+                        load_policy(path)
 
 
 class TaxBucketTests(unittest.TestCase):

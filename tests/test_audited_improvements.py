@@ -72,6 +72,13 @@ class ManualSupplementTests(unittest.TestCase):
         self.assertIn("unverified", text.lower())
         self.assertEqual(identity["price"], 500)
         self.assertEqual(identity["price_as_of"], AS_OF.isoformat())
+        self.assertNotIn("| Acquired |", text)
+        with_lots, _ = briefing.format_manual_supplement(
+            manual, results, 6000, AS_OF, with_lots=True
+        )
+        self.assertIn("| 2023-09-15 | Restricted stock | 58 |", with_lots)
+        self.assertLessEqual(len(text.splitlines()), 3)
+        self.assertEqual(briefing.format_manual_supplement(None, results, 6000, AS_OF)[0], "")
 
     def test_missing_current_price_marks_combined_exposure_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -81,8 +88,8 @@ class ManualSupplementTests(unittest.TestCase):
         text, identity = briefing.format_manual_supplement(
             manual, api_results(holding("CASH", 1000, 1)), 1000, AS_OF
         )
-        self.assertIn("incomplete", text.lower())
-        self.assertIn("current quote", text.lower())
+        self.assertIn("combined exposure incomplete", text.lower())
+        self.assertIn("no current snps price", text.lower())
         self.assertNotIn("$472.59", text)
         self.assertIsNone(identity["price"])
 
@@ -182,25 +189,25 @@ class ManualSupplementTests(unittest.TestCase):
         quote_time = datetime(2026, 10, 21, 9, 15, tzinfo=ET)
         result, fetch_quote = self._build_with_quote(quote_result=(500, quote_time))
         fetch_quote.assert_called_once_with()
-        self.assertIn("$84,500", result.prompt)
-        self.assertIn("$85,500", result.prompt)
-        self.assertIn("98.8%", result.prompt)
-        self.assertIn("2026-10-21 09:15 EDT", result.prompt)
+        self.assertIn("$84,500", result.packet)
+        self.assertIn("$85,500", result.packet)
+        self.assertIn("98.8%", result.packet)
+        self.assertIn("2026-10-21 09:15 EDT", result.packet)
 
     def test_quote_failure_is_nonfatal_and_keeps_exposure_incomplete_with_reason(self):
         result, fetch_quote = self._build_with_quote(
             quote_error=portfolio.AuthExpiredError("expired token"),
         )
         fetch_quote.assert_called_once_with()
-        self.assertIn("combined valuation/exposure incomplete", result.prompt.lower())
-        self.assertIn("expired token", result.prompt.lower())
-        self.assertIn("AuthExpiredError", result.prompt)
+        self.assertIn("quote failed: combined exposure incomplete", result.packet.lower())
+        self.assertIn("expired token", result.packet.lower())
+        self.assertIn("AuthExpiredError", result.packet)
 
     def test_api_price_precedes_quote_and_offline_build_skips_quote(self):
         results = api_results(holding("SNPS", 10, 500), holding("CASH", 1000, 1))
         api_result, fetch_quote = self._build_with_quote(results=results)
         fetch_quote.assert_not_called()
-        self.assertIn("$500.00", api_result.prompt)
+        self.assertIn("$500.00", api_result.packet)
 
         covered = api_results(holding(
             "SNPS", 169, 500,
@@ -208,13 +215,13 @@ class ManualSupplementTests(unittest.TestCase):
         ))
         covered_result, fetch_quote = self._build_with_quote(results=covered)
         fetch_quote.assert_not_called()
-        self.assertIn("already covered", covered_result.prompt.lower())
+        self.assertIn("already covered", covered_result.packet.lower())
 
         offline_result, fetch_quote = self._build_with_quote(
             quote_result=(500, AS_OF), live_build=False,
         )
         fetch_quote.assert_not_called()
-        self.assertIn("incomplete", offline_result.prompt.lower())
+        self.assertIn("incomplete", offline_result.packet.lower())
 
 
 if __name__ == "__main__":

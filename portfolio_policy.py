@@ -14,13 +14,10 @@ DEFAULT_POLICY_PATH = PROJECT_ROOT / "portfolio_policy.json"
 class TrimRules:
     """Owner-set hard limits and review thresholds for the briefing."""
 
-    sleeve_breach_enforce_days: int
     single_name_hard_cap_pct: float
-    rebalance_target_pct: float
     stretch_rsi: float
     stretch_above_sma50_pct: float
     stretch_above_sma200_pct: float
-    repeat_days: int
     short_term_tax_rate: float
     long_term_tax_rate: float
 
@@ -49,13 +46,10 @@ def load_trim_rules(raw: dict | None) -> TrimRules | None:
     if not isinstance(tax, dict):
         raise ValueError("trim_rules.tax_rates must be an object")
     return TrimRules(
-        sleeve_breach_enforce_days=_positive(raw, "sleeve_breach_enforce_days", int),
         single_name_hard_cap_pct=_positive(raw, "single_name_hard_cap_pct", upper=100),
-        rebalance_target_pct=_positive(raw, "rebalance_target_pct", upper=100),
         stretch_rsi=_positive(stretch, "rsi", upper=100),
         stretch_above_sma50_pct=_positive(stretch, "above_sma50_pct"),
         stretch_above_sma200_pct=_positive(stretch, "above_sma200_pct"),
-        repeat_days=_positive(raw, "repeat_days", int),
         short_term_tax_rate=_positive(tax, "short_term", upper=1),
         long_term_tax_rate=_positive(tax, "long_term", upper=1),
     )
@@ -67,10 +61,7 @@ class PortfolioPolicy:
     single_name_cap_pct: float
     cluster_do_not_increase_pct: float
     cluster_soft_cap_pct: float
-    analyze_weight_floor_pct: float
     analyze_market_value_floor: float
-    material_loss_dollars: float
-    material_loss_pct: float
     harvest_loss_dollars: float
     risk_off_glide_pct: float
     st_gain_flag_dollars: float
@@ -78,8 +69,9 @@ class PortfolioPolicy:
     cash_symbols: frozenset[str]
     sleeves: dict[str, tuple[str, ...]]
     aliases: dict[str, str]
-    marginal_examples: tuple[tuple[str, str | None, str], ...]
-    max_focus_names: int = 8
+    lt_soon_days: int = 14
+    big_move_pct: float = 7.0
+    drawdown_steps_pct: tuple[float, ...] = (10.0, 20.0, 30.0)
     trim_rules: TrimRules | None = None
     share_classes: dict[str, str] = field(default_factory=dict)
 
@@ -112,9 +104,20 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if raw.get("schema_version") != 1:
         raise ValueError(f"Unsupported policy schema in {path}")
-    max_focus_names = raw.get("max_focus_names", 8)
-    if type(max_focus_names) is not int or max_focus_names < 1:
-        raise ValueError("max_focus_names must be an integer >= 1")
+    lt_soon_days = raw.get("lt_soon_days", 14)
+    if type(lt_soon_days) is not int or lt_soon_days < 1:
+        raise ValueError("lt_soon_days must be an integer >= 1")
+    big_move_pct = raw.get("big_move_pct", 7.0)
+    if isinstance(big_move_pct, bool) or not isinstance(big_move_pct, (int, float)) \
+            or big_move_pct <= 0:
+        raise ValueError("big_move_pct must be a number above 0")
+    steps = raw.get("drawdown_steps_pct", [10, 20, 30])
+    if (
+        not isinstance(steps, list)
+        or not steps
+        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x <= 0 for x in steps)
+    ):
+        raise ValueError("drawdown_steps_pct must be a non-empty list of numbers above 0")
     required_sleeves = {
         "direct_ai_semi", "broad_ai_cycle", "crypto", "payments", "broad_index"
     }
@@ -122,29 +125,12 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
     missing = required_sleeves - set(sleeves)
     if missing:
         raise ValueError(f"Missing policy sleeves: {', '.join(sorted(missing))}")
-    examples = []
-    for item in raw.get("marginal_examples") or ():
-        label = str(item["label"])
-        symbol = item.get("symbol")
-        symbol = str(symbol).upper() if symbol else None
-        examples.append((label, symbol, str(item.get("note") or "")))
-    if not examples:
-        examples = (
-            ("VOO", "VOO", "already top-5; diversifies factor"),
-            ("MSFT", "MSFT", "broad AI only — not direct semi"),
-            ("GOOGL", "GOOGL", "top-5 + broad AI-cycle"),
-            ("NVDA", "NVDA", "raises direct stack"),
-            ("New non-AI diversifier", None, "improves concentration / factor"),
-        )
     return PortfolioPolicy(
         schema_version=raw["schema_version"],
         single_name_cap_pct=float(raw["single_name_cap_pct"]),
         cluster_do_not_increase_pct=float(raw["cluster_do_not_increase_pct"]),
         cluster_soft_cap_pct=float(raw["cluster_soft_cap_pct"]),
-        analyze_weight_floor_pct=float(raw["analyze_weight_floor_pct"]),
         analyze_market_value_floor=float(raw["analyze_market_value_floor"]),
-        material_loss_dollars=float(raw["material_loss_dollars"]),
-        material_loss_pct=float(raw["material_loss_pct"]),
         harvest_loss_dollars=float(raw["harvest_loss_dollars"]),
         risk_off_glide_pct=float(raw["risk_off_glide_pct"]),
         st_gain_flag_dollars=float(raw.get("st_gain_flag_dollars", 500.0)),
@@ -152,8 +138,9 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
         cash_symbols=frozenset(str(s).upper() for s in raw["cash_symbols"]),
         sleeves={k: tuple(str(s).upper() for s in v) for k, v in sleeves.items()},
         aliases={str(k).upper(): str(v) for k, v in (raw.get("aliases") or {}).items()},
-        marginal_examples=tuple(examples),
-        max_focus_names=max_focus_names,
+        lt_soon_days=lt_soon_days,
+        big_move_pct=float(big_move_pct),
+        drawdown_steps_pct=tuple(sorted(float(x) for x in steps)),
         trim_rules=load_trim_rules(raw.get("trim_rules")),
         share_classes={
             str(k).upper(): str(v).upper() for k, v in (raw.get("share_classes") or {}).items()

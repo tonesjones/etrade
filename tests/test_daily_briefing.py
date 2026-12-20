@@ -35,7 +35,7 @@ def check_refreshed_credentials(tmp_path):
         patch('builtins.print'),
     ):
         clock.now.return_value = datetime(2026, 10, 22, 9, tzinfo=ET)
-        assert daily_briefing.main() == 0
+        assert daily_briefing.main([]) == 0
     assert launched == ['etrade_auth.py', 'build_briefing_prompt.py']
 
 
@@ -51,7 +51,7 @@ class DailyBriefingTests(unittest.TestCase):
             patch('builtins.print') as output,
         ):
             run.return_value.returncode = 0
-            self.assertEqual(daily_briefing.main(), 0)
+            self.assertEqual(daily_briefing.main([]), 0)
         run.assert_called_once()
         self.assertTrue(str(run.call_args.args[0][1]).endswith('build_briefing_prompt.py'))
         self.assertIn('Duet', output.call_args.args[0])
@@ -62,7 +62,7 @@ class DailyBriefingTests(unittest.TestCase):
             patch.object(daily_briefing.subprocess, 'run') as run,
         ):
             run.return_value.returncode = 1
-            self.assertEqual(daily_briefing.main(), 1)
+            self.assertEqual(daily_briefing.main([]), 1)
         run.assert_called_once()
         self.assertTrue(str(run.call_args.args[0][1]).endswith('etrade_auth.py'))
 
@@ -73,6 +73,64 @@ class DailyBriefingTests(unittest.TestCase):
             patch('builtins.print') as output,
         ):
             run.return_value.returncode = 3
-            self.assertEqual(daily_briefing.main(), 3)
+            self.assertEqual(daily_briefing.main([]), 3)
         run.assert_called_once()
         self.assertNotIn('Duet', ' '.join(str(c) for c in output.call_args_list))
+
+    def test_instructions_skip_authorization_entirely(self):
+        with (
+            patch.object(daily_briefing, 'authorization_needed') as needed,
+            patch.object(daily_briefing, 'load_dotenv') as dotenv,
+            patch.object(daily_briefing.subprocess, 'run') as run,
+            patch('builtins.print') as output,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(daily_briefing.main(['--instructions']), 0)
+        needed.assert_not_called()
+        dotenv.assert_not_called()
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertTrue(str(command[1]).endswith('build_briefing_prompt.py'))
+        self.assertEqual(command[2:], ['--instructions'])
+        self.assertIn('Duet', output.call_args.args[0])
+
+    def test_instructions_failure_is_returned(self):
+        with (
+            patch.object(daily_briefing, 'authorization_needed') as needed,
+            patch.object(daily_briefing.subprocess, 'run') as run,
+            patch('builtins.print') as output,
+        ):
+            run.return_value.returncode = 4
+            self.assertEqual(daily_briefing.main(['--instructions']), 4)
+        needed.assert_not_called()
+        self.assertNotIn('Duet', ' '.join(str(c) for c in output.call_args_list))
+
+    def test_default_and_full_still_authorize_when_needed(self):
+        for argv, extra in (([], []), (['--full'], ['--full'])):
+            with self.subTest(argv=argv):
+                with (
+                    patch.object(daily_briefing, 'authorization_needed', return_value=True),
+                    patch.object(daily_briefing, 'load_dotenv'),
+                    patch.object(daily_briefing.subprocess, 'run') as run,
+                    patch('builtins.print'),
+                ):
+                    run.return_value.returncode = 0
+                    self.assertEqual(daily_briefing.main(argv), 0)
+                names = [Path(call.args[0][1]).name for call in run.call_args_list]
+                self.assertEqual(names, ['etrade_auth.py', 'build_briefing_prompt.py'])
+                self.assertEqual(run.call_args_list[1].args[0][2:], extra)
+
+    def test_default_skips_authorization_when_current(self):
+        with (
+            patch.object(daily_briefing, 'authorization_needed', return_value=False),
+            patch.object(daily_briefing.subprocess, 'run') as run,
+            patch('builtins.print'),
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(daily_briefing.main(['--full']), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][2:], ['--full'])
+
+    def test_conflicting_flags_are_rejected(self):
+        with patch('sys.stderr'), self.assertRaises(SystemExit):
+            daily_briefing.main(['--instructions', '--full'])

@@ -60,52 +60,20 @@ class Top5ExcludesCashTests(unittest.TestCase):
     def test_zero_total_is_zero(self):
         self.assertEqual(briefing.top5_noncash_weight({"AAA": 1.0}, 0), 0.0)
 
-    def test_prompt_reports_noncash_top5(self):
+    def test_packet_reports_noncash_top5(self):
         holdings = [position(s, v) for s, v in self.VALUES.items()]
         results = [taxable_result(holdings)]
         consolidated, accounts = briefing.consolidate(results, 100_000.0)
         as_of = datetime(2026, 9, 18, 16, tzinfo=ET)
-        with patch.object(
-            briefing, "load_portfolio_context", return_value=({}, "_No context._")
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            briefing, "BRIEFINGS_DIR", Path(directory)
+        ), patch.object(briefing, "OUT_DIR", Path(directory)), patch.object(
+            briefing, "load_manual_holdings", return_value=None
         ):
             built = briefing.build_briefing(
                 consolidated, accounts, 100_000.0, as_of, "block", results
             )
-        self.assertIn("**Top-5 non-cash:** 40.0%", built.prompt)
-
-
-class DeepLoserStaysInReviewTests(unittest.TestCase):
-    def setUp(self):
-        self.results = [
-            taxable_result(
-                [
-                    position("VOO", 396_000.0),
-                    position(
-                        "DEEP",
-                        4_000.0,
-                        total_cost=20_000.0,
-                        total_gain=-16_000.0,
-                        total_gain_pct=-80.0,
-                    ),
-                ]
-            )
-        ]
-
-    def test_harvest_review_keeps_deep_loser(self):
-        symbols = [row["symbol"] for row in briefing.taxable_harvest_reviews(self.results)]
-        self.assertIn("DEEP", symbols)
-
-    def test_must_analyze_flags_loss(self):
-        holdings, _accounts = briefing.consolidate(self.results, 400_000.0)
-        rows = {r["symbol"]: r for r in briefing.must_analyze_holdings(holdings)}
-        self.assertIn("DEEP", rows)
-        self.assertIn("loss", rows["DEEP"]["analyze_reasons"])
-
-    def test_review_size_uses_larger_of_value_and_cost(self):
-        self.assertEqual(
-            briefing.review_size({"market_value": 4_000.0, "total_cost": 20_000.0}),
-            20_000.0,
-        )
+        self.assertIn("top-5 40.0%", built.packet)
 
 
 class ResidualCashFailsClosedTests(unittest.TestCase):
@@ -221,22 +189,22 @@ class TermFromDatesTests(unittest.TestCase):
         self.assertIn("2027-08-20", text)
 
 
-class PromptContractTests(unittest.TestCase):
-    def test_prompt_has_web_guard_and_no_reply_contract(self):
+class PacketContractTests(unittest.TestCase):
+    def test_packet_has_no_reply_contract(self):
         now = datetime(2026, 9, 18, 18, 0, tzinfo=ET)
         results = [taxable_result([position("AAA", 1000.0)])]
         holdings, accounts = briefing.consolidate(results, 1000.0)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch.object(briefing, "CONTEXT_PATH", root / "missing.json"), patch.object(
-                briefing, "MANUAL_HOLDINGS_PATH", root / "missing.md"
-            ), patch.object(briefing, "BRIEFINGS_DIR", root / "briefings"):
+            with patch.object(briefing, "MANUAL_HOLDINGS_PATH", root / "missing.md"), patch.object(
+                briefing, "BRIEFINGS_DIR", root / "briefings"
+            ), patch.object(briefing, "OUT_DIR", root / "prompts"):
                 result = briefing.build_briefing(
                     holdings, accounts, 1000.0, now, "portfolio", results=results,
                 )
-        self.assertIn("If you cannot search the web", result.prompt)
-        self.assertNotIn("Actions JSON", result.prompt)
-        self.assertNotIn("```json", result.prompt)
+        self.assertNotIn("Actions JSON", result.packet)
+        self.assertNotIn("```json", result.packet)
+        self.assertNotIn("briefing_id", result.packet)
 
 
 if __name__ == "__main__":

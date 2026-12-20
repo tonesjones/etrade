@@ -94,13 +94,13 @@ Done when:
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
 - Pull earnings dates from a data source instead of model research.
 - Remove the dead helpers: `tax_bucket_label()`, `format_taxable_cost_table()`, and `portfolio_policy.POLICY`.
-- Remove the unused `repeat_days` trim-rule key, which no code reads after PR 1.
 - Declare `requests` as a dependency, and keep the dependency list in `pyproject.toml` only.
 - Delete the stale local branches and `Etrade-feat-trim-rules.bundle`.
 
 ## Status
 
-- 2026-12-19: PR 1 built on `feat/duet-packet-1-drop-import`. The reply loop is removed. Items 0 and 2 to 4 are open.
+- 2026-12-19: PR 1 built on `feat/duet-packet-1-drop-import`. The reply loop is removed.
+- 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Items 0, 3, and 4 are open.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
 
 ## Open decisions
