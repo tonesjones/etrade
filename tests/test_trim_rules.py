@@ -1,15 +1,13 @@
-"""Owner trim rules: price history, signals, stretch checks, and sell order."""
+"""Owner trim rules: price history, signals, and sell order."""
 
 import json
 import tempfile
 import unittest
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import trim_rules as tr
-from market_data import Technicals
 from portfolio_policy import active_policy, load_policy, set_active_policy
 
 ET = ZoneInfo("America/New_York")
@@ -61,7 +59,7 @@ class PolicyTests(TrimRuleTestCase):
     def test_trim_rules_load_and_are_optional(self):
         rules = active_policy().trim_rules
         self.assertEqual(rules.single_name_hard_cap_pct, 20.0)
-        self.assertEqual(rules.stretch_rsi, 70.0)
+        self.assertFalse(hasattr(rules, "stretch_rsi"))
         raw = json.loads((ROOT / "portfolio_policy.json").read_text(encoding="utf-8"))
         path = self.root / "policy.json"
         path.write_text(json.dumps({k: v for k, v in raw.items() if k != "trim_rules"}))
@@ -82,11 +80,14 @@ class PolicyTests(TrimRuleTestCase):
                 path.write_text(json.dumps(raw | {"trim_rules": rules}))
                 with self.assertRaisesRegex(ValueError, key):
                     load_policy(path)
-        rules = dict(raw["trim_rules"], stretch={"rsi": 120, "above_sma50_pct": 20,
-                                                "above_sma200_pct": 40})
+
+    def test_an_old_policy_with_stretch_thresholds_still_loads(self):
+        raw = json.loads((ROOT / "portfolio_policy.json").read_text(encoding="utf-8"))
+        rules = dict(raw["trim_rules"], stretch={"rsi": 70.0, "above_sma50_pct": 20.0,
+                                                "above_sma200_pct": 40.0})
+        path = self.root / "policy.json"
         path.write_text(json.dumps(raw | {"trim_rules": rules}))
-        with self.assertRaisesRegex(ValueError, "rsi"):
-            load_policy(path)
+        self.assertEqual(load_policy(path).trim_rules.single_name_hard_cap_pct, 20.0)
 
 
 class SignalTests(TrimRuleTestCase):
@@ -133,23 +134,6 @@ class SignalTests(TrimRuleTestCase):
         history = tr.load_snapshot_history(self.root, today)
         self.assertEqual([s["date"] for s in history], ["2026-10-01", "2026-11-05"])
         self.assertIs(history[-1], today)
-
-
-def tech(symbol, rsi=50.0, vs50=0.0, vs200=0.0):
-    return Technicals(symbol, 100.0, "2026-11-04", vs50, vs200, rsi, -5.0, 1.0, 2.0)
-
-
-class StretchTests(TrimRuleTestCase):
-    def test_hits_need_a_threshold_and_report_each_one(self):
-        rules = active_policy().trim_rules
-        self.assertEqual(tr.stretch_hits(tech("A", rsi=69.9, vs50=19.9, vs200=39.9), rules), [])
-        hits = tr.stretch_hits(tech("A", rsi=75, vs200=45), rules)
-        self.assertEqual(hits, ["RSI 75 (≥ 70)", "+45% vs 200-day (≥ 40%)"])
-        self.assertEqual(
-            tr.stretch_hits(tech("A", vs50=21), rules), ["+21% vs 50-day (≥ 20%)"]
-        )
-        self.assertEqual(tr.stretch_hits(replace(tech("A"), rsi14=None, vs_sma50=None,
-                                                 vs_sma200=None), rules), [])
 
 
 class SellOrderTests(TrimRuleTestCase):

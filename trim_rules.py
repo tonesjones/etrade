@@ -1,4 +1,4 @@
-"""Owner trim rules: snapshot-history signals, the cheapest-tax sell order, and stretch checks.
+"""Owner trim rules: snapshot-history signals and the cheapest-tax sell order.
 
 Portfolio history comes from the saved ``briefings/weights_YYYY-MM-DD.json`` snapshots.
 ``alerts.py`` turns these signals into the packet's alerts.
@@ -13,7 +13,6 @@ from datetime import datetime
 from pathlib import Path
 
 from get_portfolio import account_tail, term_from_lot
-from market_data import Technicals
 from portfolio_policy import TrimRules
 
 _DATED_WEIGHTS = re.compile(r"^weights_(\d{4}-\d{2}-\d{2})\.json$")
@@ -193,14 +192,3 @@ def candidate_legs(results, symbols, as_of: datetime, rules: TrimRules) -> list[
     sheltered.sort(key=lambda item: (item[0], -item[1].value, item[1].symbol))
     taxable.sort(key=lambda item: (item[0], item[1].symbol, item[1].lot_acquired or ""))
     return [leg for _key, leg in sheltered] + [leg for _key, leg in taxable] + unknown
-
-
-def stretch_hits(tech: Technicals, rules: TrimRules) -> list[str]:
-    hits = []
-    if tech.rsi14 is not None and tech.rsi14 >= rules.stretch_rsi:
-        hits.append(f"RSI {tech.rsi14:.0f} (≥ {rules.stretch_rsi:g})")
-    if tech.vs_sma50 is not None and tech.vs_sma50 >= rules.stretch_above_sma50_pct:
-        hits.append(f"{tech.vs_sma50:+.0f}% vs 50-day (≥ {rules.stretch_above_sma50_pct:g}%)")
-    if tech.vs_sma200 is not None and tech.vs_sma200 >= rules.stretch_above_sma200_pct:
-        hits.append(f"{tech.vs_sma200:+.0f}% vs 200-day (≥ {rules.stretch_above_sma200_pct:g}%)")
-    return hits

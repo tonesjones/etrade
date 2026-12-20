@@ -10,7 +10,7 @@ The daily prompt is about 32 KB, and the replies are information dumps. The caus
 
 - The decision-history table repeats the same KEEP rows for weeks.
 - The focus list is crowded with small taxable-loss reviews, some worth only a few hundred dollars.
-- Technicals are off because `TIINGO_API_KEY` isn't set, so the STRETCHED review never fires.
+- Technicals were off, so the stretched review never fired.
 - The model writes a KEEP row for every focus name, every day.
 - The JSON contract and rule-response rules take up about a third of the prompt.
 - The hard-cap text tells the model to cut a name the owner has chosen to hold above the soft limit.
@@ -28,12 +28,9 @@ The script does the arithmetic and decides what deserves attention. The Duet mod
 
 ## Items
 
-### 0. Owner: turn on technicals (blocks items 2 and 3)
+### 0. Owner: turn on technicals (dropped)
 
-Add a free Tiingo key as `TIINGO_API_KEY` in `.env`. Check Tiingo's free-tier request limits first. Holdings, the three market ETFs, and the watchlist together cost one request per symbol per day.
-
-Done when:
-- A live build shows technicals instead of "Technicals missing".
+Dropped on owner decision, 2026-12-19. Price context now comes from E*TRADE's quote API. The packet shows last price, day change, distance from the 52-week high, and P/E. It has no moving averages, RSI, or stretched alerts.
 
 ### 1. Drop the reply loop (PR 1)
 
@@ -51,7 +48,7 @@ Replace `templates/briefing_prompt.md` with two templates:
 - `templates/daily_packet.md`, copied by `.\daily.cmd`. It holds data only and stays under about 6 KB. `.\daily.cmd --full` prepends the instructions.
 
 Packet sections, with empty ones omitted:
-1. **Act today.** Alerts marked `NEW` or `ongoing since <date>`, with first-seen dates in `briefings/alert_state.json`. Alert kinds: a taxable loss lot above the harvest threshold that turns long-term soon (or, in December, any such loss before the 12-31 cutoff); a gain lot that turns long-term soon; a single name at or above the hard cap, or the direct AI/semi sleeve above its ceiling; a stretched winner; a big move since the last packet; a new drawdown step; and a detected position change. Each alert that might lead to a sale lists the cheapest shares to sell, with tax per dollar.
+1. **Act today.** Alerts marked `NEW` or `ongoing since <date>`, with first-seen dates in `briefings/alert_state.json`. Alert kinds: a taxable loss lot above the harvest threshold that turns long-term soon (or, in December, any such loss before the 12-31 cutoff); a gain lot that turns long-term soon; a single name at or above the hard cap, or the direct AI/semi sleeve above its ceiling; a big move since the last packet; a new drawdown step; and a detected position change. Each alert that might lead to a sale lists the cheapest shares to sell, with tax per dollar.
 2. **Ongoing.** One line per unchanged condition, including soft breaches.
 3. **Holdings.** One compact table: ticker, weight, value, P/L, where it's held, taxable gain by term, and technicals.
 4. **Cash to deploy.** Cash equivalents in each account.
@@ -67,7 +64,7 @@ Done when:
 
 ### 3. Watchlist buy zones (PR 3)
 
-`portfolio_context.json` gains `watchlist`, a list of tickers with an optional note, and the example file shows placeholder tickers. `portfolio_policy.json` gains `buy_zone` thresholds: distance from the 52-week high, distance below the 200-day average, and an RSI floor. `market_data.load_technicals` fetches the watchlist symbols too. The packet lists only names in the zone.
+`portfolio_context.json` gains `watchlist`, a list of tickers with an optional note, and the example file shows placeholder tickers. `portfolio_policy.json` gains a `buy_zone` threshold: the distance below the 52-week high. `market_data.fetch_quotes` fetches the watchlist symbols too. The packet lists only names in the zone.
 
 Done when:
 - Tests cover in-zone, out-of-zone, missing data, and an empty watchlist.
@@ -100,16 +97,16 @@ Done when:
 ## Status
 
 - 2026-12-19: PR 1 built on `feat/duet-packet-1-drop-import`. The reply loop is removed.
-- 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Items 0 and 4 are open.
+- 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Item 4 is open.
 - 2026-12-19: Item 3 built on `feat/duet-packet-3-watchlist`. `watchlist.py`, the `watchlist` list in `portfolio_context.json`, the `buy_zone` policy key, and the packet section are in, with first-seen dates under `buy_zone:<TICKER>` in `alert_state.json`.
 - 2026-12-19: Item 4's skill is in PR #16, which is independent of the stack. Its live refresh is still to do.
 - 2026-12-19: Merged #13, #14 and #15 into `master`. The first live check passed: the reply opened with a bottom line, answered all 11 NEW alerts, and put quiet holdings on one line. It ran about 400 words, which is fine for a first run where every alert is NEW. Duet kept the channel's earlier conversation in context.
+- 2026-12-19: Item 0 dropped. Prices and 52-week data now come from E*TRADE quotes (`market_data.py`). The stretched alert, `trim_rules.stretch`, and the `buy_zone` SMA and RSI keys are removed.
 - 2026-12-19: README leads with the daily steps, and `CHANGELOG.md` records the pivot.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
 
 ## Next
 
-- Owner: add `TIINGO_API_KEY` to `.env` (item 0). Without it, the stretched-winner alerts, the market lines and the buy zones stay empty.
 - Owner: add a `watchlist` to `portfolio_context.json`.
 - Owner: on the next day, paste a plain `.\daily.cmd` packet and check that Duet still follows the instructions.
 - With the owner logged in to E*TRADE in Chrome: run `refresh-stock-plan` (PR #16) once, record the menu path in its Gotchas, then merge #16.

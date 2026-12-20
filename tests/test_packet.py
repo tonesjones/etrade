@@ -4,14 +4,14 @@ import json
 import re
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import build_briefing_prompt as briefing
 import market_data
-from market_data import Technicals
+from market_data import Quote
 from portfolio_policy import load_policy, set_active_policy
 
 ET = ZoneInfo("America/New_York")
@@ -57,13 +57,13 @@ def synthetic_results(big=105_000.0):
     ]
 
 
-def stub_technicals(results, hot=()):
+def quote(symbol, last=96.0, high=100.0, change=1.5, when=datetime(2026, 11, 4, 16, tzinfo=ET)):
+    return Quote(symbol, last, change, high, date(2026, 3, 2), 70.0, 20.0, when)
+
+
+def stub_quotes(results):
     symbols = {h["symbol"] for r in results for h in r["holdings"]} | set(MARKET)
-    return {
-        s: Technicals(s, 100.0, "2026-11-04", 3.0, 8.0, 80.0 if s in hot else 55.0,
-                      -4.0, 1.5, 6.0)
-        for s in symbols
-    }
+    return {s: quote(s) for s in symbols}
 
 
 class PacketTestCase(unittest.TestCase):
@@ -83,27 +83,28 @@ class PacketTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def build(self, results=None, technicals=None, problems=(), as_of=AS_OF):
+    def build(self, results=None, quotes=None, problems=(), as_of=AS_OF):
         results = results or synthetic_results()
         total = sum(r["total_value"] for r in results)
         holdings, accounts = briefing.consolidate(results, total)
-        technicals = stub_technicals(results) if technicals is None else technicals
-        with patch.object(briefing, "load_technicals", return_value=(technicals, list(problems))):
-            return briefing.build_briefing(holdings, accounts, total, as_of, "block", results)
+        quotes = stub_quotes(results) if quotes is None else quotes
+        return briefing.build_briefing(
+            holdings, accounts, total, as_of, "block", results,
+            quotes=quotes, quote_problems=problems,
+        )
 
 
 class PacketBuildTests(PacketTestCase):
     def test_synthetic_book_fits_the_budget_and_fills_every_field(self):
         results = synthetic_results()
-        built = self.build(results, stub_technicals(results, hot={"T01"}))
-        packet = built.packet
+        packet = self.build(results).packet
         self.assertLess(len(packet), 8_000)
         for text in FORBIDDEN:
             self.assertNotIn(text, packet)
         self.assertNotIn("{", packet)
         self.assertNotIn("}", packet)
         for heading in ("## Act today", "## Ongoing", "## Holdings",
-                        "## Lots behind today's alerts", "## Cash to deploy", "## Market"):
+                        "## Cash to deploy", "## Market"):
             self.assertIn(heading, packet)
         self.assertNotIn("## Watchlist", packet)
         self.assertNotIn("## Stock plan", packet)
@@ -111,17 +112,23 @@ class PacketBuildTests(PacketTestCase):
         self.assertIn("First packet: nothing to compare with.", packet)
         self.assertRegex(packet, r"\*\*Totals:\*\* E\*TRADE \$\d")
         self.assertIn("cash and equivalents $75,000", packet)
-        self.assertIn("- **NEW · T01:** T01 looks stretched", packet)
-        self.assertIn(
-            "  Cheapest shares to sell first: taxable …1111 lot 2024-01-02, 200 sh, "
-            "tax 12.2% of proceeds.", packet)
+        self.assertNotIn("## Lots behind", packet)
+        self.assertNotIn("stretched", packet)
         self.assertIn("- **Portfolio:** 0.0% from its tracked peak", packet)
         self.assertIn("- Brokerage …1111 (taxable): CASH $30,000 · SGOV $15,000", packet)
         self.assertIn("- Roth IRA …2222 (Roth): SGOV $20,000", packet)
-        self.assertIn("- **SPY:** +3.0% vs 50d, +8.0% vs 200d, RSI 55", packet)
+        self.assertIn(
+            "- **SPY:** $96.00, +1.5% on the day, -4.0% from its 52-week high "
+            "($100.00 on 2026-03-02).", packet)
+        for symbol in MARKET:
+            self.assertIn(f"- **{symbol}:**", packet)
+        self.assertNotIn("Quotes unavailable", packet)
+        self.assertIn("| Day | From high |", packet)
+        self.assertNotIn("RSI", packet)
+        self.assertNotIn("200d", packet)
         self.assertEqual(len(re.findall(r"^\| T\d\d ", packet.split("## Lots")[0], re.M)), 20)
         row = next(line for line in packet.splitlines() if line.startswith("| T01 "))
-        self.assertTrue(row.endswith("| +8% | 80 | -4% |"))
+        self.assertTrue(row.endswith("| +1.5% | -4% |"))
 
     def test_soft_breach_is_an_ongoing_line_not_an_alert(self):
         packet = self.build().packet
@@ -139,17 +146,50 @@ class PacketBuildTests(PacketTestCase):
         self.assertIn("hard cap", act)
         self.assertIn("Cheapest shares to sell first: taxable …1111 lot 2024-01-02", act)
         self.assertIn("| BIGX ", packet.split("## Lots behind")[1])
+        self.assertNotIn("stretched", packet)
 
-    def test_missing_technicals_give_one_line_and_the_build_continues(self):
-        problems = ["TIINGO_API_KEY is not set in .env"]
-        packet = self.build(technicals={}, problems=problems).packet
+    def test_missing_quotes_give_one_line_and_the_build_continues(self):
+        packet = self.build(quotes={}, problems=["ConnectionError"]).packet
         market = packet.split("## Market")[1]
-        self.assertEqual(market.count("Technicals missing"), 1)
-        self.assertIn("- Technicals missing: TIINGO_API_KEY is not set in .env.", market)
+        self.assertEqual(market.count("Quotes unavailable"), 1)
+        self.assertIn("- Quotes unavailable: ConnectionError.", market)
         self.assertNotIn("**SPY:**", market)
         row = next(line for line in packet.splitlines() if line.startswith("| T01 "))
-        self.assertTrue(row.endswith("| — | — | — |"))
-        self.assertNotIn("looks stretched", packet)
+        self.assertTrue(row.endswith("| — | — |"))
+
+    def test_a_stale_quote_shows_a_dash_in_the_table_and_a_note_in_market(self):
+        results = synthetic_results()
+        quotes = stub_quotes(results)
+        old = datetime(2026, 10, 20, 16, tzinfo=ET)
+        quotes["T01"] = quote("T01", when=old)
+        quotes["SPY"] = quote("SPY", when=old)
+        packet = self.build(results, quotes).packet
+        row = next(line for line in packet.splitlines() if line.startswith("| T01 "))
+        self.assertTrue(row.endswith("| — | — |"))
+        self.assertIn("Stale: the quote is more than 4 days old.", packet)
+
+    def test_a_failed_live_fetch_is_one_market_line_and_the_build_continues(self):
+        results = synthetic_results()
+        total = sum(r["total_value"] for r in results)
+        holdings, accounts = briefing.consolidate(results, total)
+        with patch.object(briefing, "fetch_quotes", return_value=({}, ["T01 to T20: HTTPError"])):
+            packet = briefing.build_briefing(
+                holdings, accounts, total, AS_OF, "block", results, live_build=True
+            ).packet
+        self.assertIn("- Quotes unavailable: T01 to T20: HTTPError.", packet)
+        self.assertIn("## Holdings", packet)
+
+    def test_a_live_build_fetches_one_set_of_quotes(self):
+        results = synthetic_results()
+        total = sum(r["total_value"] for r in results)
+        holdings, accounts = briefing.consolidate(results, total)
+        quotes = stub_quotes(results)
+        with patch.object(briefing, "fetch_quotes", return_value=(quotes, [])) as fetch:
+            briefing.build_briefing(holdings, accounts, total, AS_OF, "block", results,
+                                    live_build=True)
+        fetch.assert_called_once()
+        asked = set(fetch.call_args.args[0])
+        self.assertTrue({"T01", "BIGX", "SPY", "QQQ", "SMH"} <= asked)
 
     def test_build_reads_but_never_writes_alert_state(self):
         self.build()
@@ -157,27 +197,27 @@ class PacketBuildTests(PacketTestCase):
         self.assertFalse((self.root / "briefings").exists())
 
     def test_new_then_ongoing_across_two_saved_builds(self):
-        results = synthetic_results()
-        hot = stub_technicals(results, hot={"T01"})
+        results = synthetic_results(big=170_000.0)
+        calm_results = synthetic_results()
         with patch.object(briefing, "save_portfolio_block"):
-            first = self.build(results, hot)
+            first = self.build(results)
             briefing.save_briefing_result(first, "block", AS_OF)
             state = json.loads((self.root / "briefings" / "alert_state.json").read_text())
-            self.assertEqual(set(state["first_seen"]), {"stretched:T01", "soft_cap:BIGX"})
-            same_day = self.build(results, hot)
-            self.assertIn("**NEW · T01:**", same_day.packet)  # same-day rebuild stays NEW
+            self.assertEqual(set(state["first_seen"]), {"hard_cap:BIGX"})
+            same_day = self.build(results)
+            self.assertIn("**NEW · BIGX:**", same_day.packet)  # same-day rebuild stays NEW
             next_day = AS_OF + timedelta(days=1)
-            second = self.build(results, hot, as_of=next_day)
-            self.assertIn("- ongoing since 2026-11-05 · T01:", second.packet)
-            self.assertNotIn("**NEW · T01:**", second.packet)
+            second = self.build(results, as_of=next_day)
+            self.assertIn("- ongoing since 2026-11-05 · BIGX:", second.packet)
+            self.assertNotIn("**NEW · BIGX:**", second.packet)
             self.assertNotIn("Cheapest shares", second.packet)
             self.assertIn("Compared with the packet from 2026-11-05.", second.packet)
-            self.assertIn("(since 2026-11-05).", second.packet)
             briefing.save_briefing_result(second, "block", next_day)
-            calm = self.build(results, stub_technicals(results), as_of=next_day + timedelta(days=1))
+            calm = self.build(calm_results, as_of=next_day + timedelta(days=1))
             briefing.save_briefing_result(calm, "block", next_day + timedelta(days=1))
         state = json.loads((self.root / "briefings" / "alert_state.json").read_text())
-        self.assertEqual(set(state["first_seen"]), {"soft_cap:BIGX"})
+        self.assertNotIn("hard_cap:BIGX", state["first_seen"])  # no longer present: dropped
+        self.assertIn("soft_cap:BIGX", state["first_seen"])
         prompts = self.root / "prompts"
         self.assertTrue((prompts / "daily_packet_2026-11-05.md").exists())
         self.assertTrue((prompts / "daily_packet_latest.md").exists())
@@ -205,9 +245,11 @@ class StockPlanSectionTests(PacketTestCase):
             "shares": 100.0, "estimated_basis_per_share": 300.0}]}
         results = synthetic_results()
         results[0]["holdings"].append(position("SNPS", 40_000.0))
+        big = synthetic_results()
+        big[0]["holdings"].append(position("SNPS", 250_000.0))  # over the hard cap: an alert
         with patch.object(briefing, "load_manual_holdings", return_value=manual):
             quiet = self.build(results).packet
-            hot = self.build(results, stub_technicals(results, hot={"SNPS"})).packet
+            hot = self.build(big).packet
         section = quiet.split("## Stock plan")[1]
         self.assertIn("100 SNPS", section)
         self.assertIn("combined SNPS exposure", section)
@@ -240,15 +282,14 @@ class InstructionsTests(PacketTestCase):
         with (
             patch.object(briefing, "fetch_portfolio_block", side_effect=boom) as portfolio,
             patch.object(briefing, "fetch_snps_quote", side_effect=boom) as quote,
-            patch.object(briefing, "load_technicals", side_effect=boom) as technicals,
-            patch.object(market_data, "fetch_series", side_effect=boom) as series,
-            patch.object(market_data.urllib.request, "urlopen", side_effect=boom) as urlopen,
+            patch.object(briefing, "fetch_quotes", side_effect=boom) as quotes,
+            patch.object(market_data, "get_market_api", side_effect=boom) as api,
             patch.object(briefing, "copy_to_clipboard",
                          side_effect=lambda text: copied.append(text) or True),
             patch("builtins.print"),
         ):
             self.assertEqual(briefing.main(["--instructions"]), 0)
-        for mock in (portfolio, quote, technicals, series, urlopen):
+        for mock in (portfolio, quote, quotes, api):
             mock.assert_not_called()
         self.assertEqual(len(copied), 1)
         self.assertIn("Keep it short", copied[0])
@@ -265,8 +306,8 @@ class CliModeTests(PacketTestCase):
             patch.object(briefing, "fetch_portfolio_block",
                          return_value=("block", total, 31, results, AS_OF)),
             patch.object(briefing, "save_portfolio_block"),
-            patch.object(briefing, "load_technicals",
-                         return_value=(stub_technicals(results), [])),
+            patch.object(briefing, "fetch_quotes",
+                         return_value=(stub_quotes(results), [])),
             patch.object(briefing, "copy_to_clipboard",
                          side_effect=lambda text: copied.append(text) or True),
             patch("builtins.print"),

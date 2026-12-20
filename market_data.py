@@ -1,161 +1,154 @@
-"""End-of-day prices from Tiingo and the technicals the briefing shows.
+"""Quotes from E*TRADE's read-only market API, for the packet's price context.
 
-READ-ONLY market data. The key comes from TIINGO_API_KEY in .env and travels in
-the Authorization header, never in the URL. Prices are cached per ticker for the
-day under briefings/prices/ (gitignored), so same-day rebuilds make no requests.
+One batched ``get_quote`` call covers every held ticker, SPY, QQQ, SMH and the watchlist.
+Nothing here writes to disk or places an order.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import urllib.error
-import urllib.parse
-import urllib.request
+import math
 from dataclasses import dataclass
-from datetime import date, timedelta
-from pathlib import Path
+from datetime import date, datetime
 
-from get_portfolio import atomic_write_text, is_cash_symbol
+from get_portfolio import (
+    _quote_datetime,
+    _quote_value,
+    _retry_read,
+    get_market_api,
+    is_cash_symbol,
+    parse_etrade_date,
+)
 
-TIINGO_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
 MARKET_SYMBOLS = ("SPY", "QQQ", "SMH")
-HISTORY_DAYS = 400
-TIMEOUT_SECONDS = 15
-TRADING_DAYS_YEAR = 252
-# Covers a weekend plus a market holiday; an older close is stale.
-MAX_CLOSE_AGE_DAYS = 4
+BATCH_SIZE = 25  # E*TRADE's limit per get_quote call
+# Covers a weekend plus a market holiday; an older quote is stale.
+MAX_QUOTE_AGE_DAYS = 4
 
 
 @dataclass(frozen=True)
-class Technicals:
+class Quote:
     symbol: str
-    last_close: float
-    last_date: str
-    vs_sma50: float | None
-    vs_sma200: float | None
-    rsi14: float | None
-    from_52w_high: float
-    ret_1m: float | None
-    ret_3m: float | None
+    last: float
+    change_pct: float | None
+    high52: float
+    high52_date: date | None
+    low52: float | None
+    pe: float | None
+    as_of: datetime
+
+    @property
+    def from_52w_high(self) -> float:
+        """Percent above (positive) or below (negative) the 52-week high."""
+        return (self.last / self.high52 - 1) * 100
 
 
-def is_stale(t: Technicals, today: date) -> bool:
-    """True when the last close is too old to trigger a review today."""
+def is_stale(quote: Quote, today: date) -> bool:
+    """True when the quote is too old to trigger a review today."""
+    return (today - quote.as_of.date()).days > MAX_QUOTE_AGE_DAYS
+
+
+def _number(value) -> float | None:
     try:
-        closed = date.fromisoformat(t.last_date)
-    except ValueError:
-        return True
-    return (today - closed).days > MAX_CLOSE_AGE_DAYS
-
-
-def _pct(a: float, b: float) -> float:
-    return (a / b - 1) * 100
-
-
-def sma(closes: list[float], n: int) -> float | None:
-    return sum(closes[-n:]) / n if len(closes) >= n else None
-
-
-def rsi(closes: list[float], n: int = 14) -> float | None:
-    """Wilder's RSI over the whole series."""
-    if len(closes) <= n:
+        number = float(value)
+    except (TypeError, ValueError):
         return None
-    changes = [b - a for a, b in zip(closes, closes[1:], strict=False)]
-    gain = sum(max(c, 0.0) for c in changes[:n]) / n
-    loss = sum(max(-c, 0.0) for c in changes[:n]) / n
-    for c in changes[n:]:
-        gain = (gain * (n - 1) + max(c, 0.0)) / n
-        loss = (loss * (n - 1) + max(-c, 0.0)) / n
-    if loss == 0:
-        return 100.0
-    return 100 - 100 / (1 + gain / loss)
+    return number if math.isfinite(number) else None
 
 
-def technicals(symbol: str, series: list[tuple[str, float]]) -> Technicals | None:
-    if not series:
+def _positive(value) -> float | None:
+    number = _number(value)
+    return number if number is not None and number > 0 else None
+
+
+def _day(value) -> date | None:
+    parsed = parse_etrade_date(value)
+    return parsed.date() if parsed else None
+
+
+def _parse_item(item: dict) -> Quote | None:
+    product = _quote_value(item, "Product")
+    symbol = str(_quote_value(product, "symbol") or "").strip().upper()
+    detail = _quote_value(item, "All")
+    last = _positive(_quote_value(detail, "lastTrade"))
+    high52 = _positive(_quote_value(detail, "high52"))
+    as_of = _quote_datetime(_quote_value(item, "dateTimeUTC")) or _quote_datetime(
+        _quote_value(item, "dateTime")
+    )
+    if not symbol or last is None or high52 is None or as_of is None:
         return None
-    closes = [close for _date, close in series]
-    last = closes[-1]
-    sma50, sma200 = sma(closes, 50), sma(closes, 200)
-    return Technicals(
+    return Quote(
         symbol=symbol,
-        last_close=last,
-        last_date=series[-1][0],
-        vs_sma50=_pct(last, sma50) if sma50 else None,
-        vs_sma200=_pct(last, sma200) if sma200 else None,
-        rsi14=rsi(closes),
-        from_52w_high=_pct(last, max(closes[-TRADING_DAYS_YEAR:])),
-        ret_1m=_pct(last, closes[-22]) if len(closes) >= 22 else None,
-        ret_3m=_pct(last, closes[-64]) if len(closes) >= 64 else None,
+        last=last,
+        change_pct=_number(_quote_value(detail, "changeClosePercentage")),
+        high52=high52,
+        high52_date=_day(_quote_value(detail, "week52HiDate")),
+        low52=_positive(_quote_value(detail, "low52")),
+        pe=_positive(_quote_value(detail, "pe")),
+        as_of=as_of,
     )
 
 
-def fetch_series(symbol: str, key: str, start: date) -> list[tuple[str, float]]:
-    ticker = urllib.parse.quote(symbol.replace(".", "-").lower())
-    url = TIINGO_URL.format(ticker=ticker) + "?" + urllib.parse.urlencode(
-        {"startDate": start.isoformat()}
-    )
-    request = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Token {key}", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        rows = json.loads(response.read().decode("utf-8"))
-    if not isinstance(rows, list):
-        raise ValueError("unexpected Tiingo response")
-    return [
-        (str(row["date"])[:10], float(row.get("adjClose") or row["close"]))
-        for row in rows
-        if isinstance(row, dict) and (row.get("adjClose") or row.get("close"))
+def _as_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    return [] if value is None else [value]
+
+
+def parse_quotes(response: dict, requested: list[str]) -> tuple[dict[str, Quote], list[str]]:
+    """Quotes and problem lines from one get_quote response."""
+    body = _quote_value(response, "QuoteResponse")
+    quotes: dict[str, Quote] = {}
+    for item in _as_list(_quote_value(body, "QuoteData")):
+        if isinstance(item, dict) and (quote := _parse_item(item)) is not None:
+            quotes[quote.symbol] = quote
+    problems = []
+    messages = _quote_value(_quote_value(body, "Messages"), "Message")
+    texts = [
+        " ".join(str(_quote_value(m, "description") or "").split())
+        for m in _as_list(messages)
+        if isinstance(m, dict)
     ]
+    problems.extend(f"E*TRADE: {text}" for text in texts if text)
+    mentioned = " ".join(texts).upper()
+    problems.extend(
+        f"{symbol}: no quote" for symbol in requested
+        if symbol not in quotes and symbol not in mentioned
+    )
+    return quotes, problems
 
 
-def _cache_path(prices_dir: Path, symbol: str) -> Path:
-    return prices_dir / f"{symbol.replace('.', '-').upper()}.json"
+def _why(exc: Exception) -> str:
+    """Exception type and HTTP status only, so no credential text reaches the packet."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return type(exc).__name__ + (f" HTTP {status}" if status else "")
 
 
-def _read_cache(path: Path) -> dict | None:
-    try:
-        cached = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return cached if isinstance(cached, dict) and cached.get("closes") else None
-
-
-def load_technicals(
-    symbols, today: date, prices_dir: Path, fetch: bool
-) -> tuple[dict[str, Technicals], list[str]]:
-    """Technicals per symbol, plus notes on what could not be loaded.
-
-    With fetch=False (offline rebuilds, tests) only the cache is read, whatever its date.
-    """
-    key = (os.getenv("TIINGO_API_KEY") or "").strip()
-    out: dict[str, Technicals] = {}
-    problems: list[str] = []
-    if fetch and not key:
-        problems.append("TIINGO_API_KEY is not set in .env")
-        fetch = False
+def fetch_quotes(symbols, market_api=None) -> tuple[dict[str, Quote], list[str]]:
+    """Quotes per symbol, plus a line for each problem. Never raises."""
     wanted = sorted({
-        s for s in symbols if s and " " not in s and not is_cash_symbol(s)
-    } | set(MARKET_SYMBOLS))
-    for symbol in wanted:
-        path = _cache_path(prices_dir, symbol)
-        cached = _read_cache(path)
-        fresh = cached is not None and cached.get("fetched") == today.isoformat()
-        if fetch and not fresh:
-            try:
-                series = fetch_series(symbol, key, today - timedelta(days=HISTORY_DAYS))
-            except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
-                problems.append(f"{symbol}: {getattr(exc, 'code', '') or exc}")
-                series = None
-            if series:
-                cached = {"fetched": today.isoformat(), "closes": series}
-                prices_dir.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(path, json.dumps(cached))
-        if cached is None:
+        s.strip().upper() for s in symbols if s and " " not in s.strip() and not is_cash_symbol(s)
+    })
+    if not wanted:
+        return {}, []
+    if market_api is None:
+        try:
+            market_api = get_market_api()
+        except Exception as exc:
+            return {}, [f"quote client: {_why(exc)}"]
+    quotes: dict[str, Quote] = {}
+    problems: list[str] = []
+    for start in range(0, len(wanted), BATCH_SIZE):
+        batch = wanted[start:start + BATCH_SIZE]
+        try:
+            response = _retry_read(
+                lambda batch=batch: market_api.get_quote(
+                    batch, detail_flag="all", resp_format="json"
+                )
+            )
+        except Exception as exc:
+            problems.append(f"{batch[0]} to {batch[-1]}: {_why(exc)}")
             continue
-        out[symbol] = technicals(symbol, [tuple(row) for row in cached["closes"]])
-    if not out and not problems:
-        problems.append("no cached prices (offline build)")
-    return out, problems
+        found, notes = parse_quotes(response, batch)
+        quotes.update(found)
+        problems.extend(notes)
+    return quotes, problems

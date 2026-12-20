@@ -1,7 +1,7 @@
 """Watchlist names that have fallen into a value buy zone.
 
 The zone comes from ``buy_zone`` in portfolio_policy.json. The watchlist comes from the
-optional ``watchlist`` list in portfolio_context.json. Nothing here calls Tiingo or E*TRADE.
+optional ``watchlist`` list in portfolio_context.json. Nothing here calls E*TRADE.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from briefing_formatting import fmt_weight
-from market_data import Technicals, is_stale
+from market_data import Quote, is_stale
 from portfolio_policy import active_policy
 
 KEY_PREFIX = "buy_zone:"
@@ -27,11 +27,11 @@ class WatchEntry:
 
 @dataclass(frozen=True)
 class ZoneResult:
-    in_zone: tuple[tuple[WatchEntry, Technicals], ...]
+    in_zone: tuple[tuple[WatchEntry, Quote], ...]
     missing: tuple[str, ...]
 
     def keys(self) -> list[str]:
-        return [KEY_PREFIX + entry.symbol for entry, _tech in self.in_zone]
+        return [KEY_PREFIX + entry.symbol for entry, _quote in self.in_zone]
 
 
 def parse_watchlist(context: dict | None) -> list[WatchEntry]:
@@ -56,25 +56,21 @@ def parse_watchlist(context: dict | None) -> list[WatchEntry]:
     return list(entries.values())
 
 
-def in_buy_zone(tech: Technicals, today: date) -> bool:
+def in_buy_zone(quote: Quote, today: date) -> bool:
     zone = active_policy().buy_zone
-    if is_stale(tech, today) or tech.from_52w_high > -zone.min_drop_from_high_pct:
-        return False
-    if zone.require_below_sma200:
-        return tech.vs_sma200 is not None and tech.vs_sma200 < 0
-    return True
+    return not is_stale(quote, today) and quote.from_52w_high <= -zone.min_drop_from_high_pct
 
 
 def evaluate_watchlist(
-    entries: list[WatchEntry], technicals: dict[str, Technicals], today: date
+    entries: list[WatchEntry], quotes: dict[str, Quote], today: date
 ) -> ZoneResult:
     found, missing = [], []
     for entry in entries:
-        tech = technicals.get(entry.symbol)
-        if tech is None or is_stale(tech, today):
+        quote = quotes.get(entry.symbol)
+        if quote is None or is_stale(quote, today):
             missing.append(entry.symbol)
-        elif in_buy_zone(tech, today):
-            found.append((entry, tech))
+        elif in_buy_zone(quote, today):
+            found.append((entry, quote))
     found.sort(key=lambda row: (row[1].from_52w_high, row[0].symbol))
     return ZoneResult(tuple(found), tuple(missing))
 
@@ -86,28 +82,24 @@ def format_watchlist(
     if not result.in_zone and not result.missing:
         return ""
     policy = active_policy()
-    zone = policy.buy_zone
-    rule = f"at least {zone.min_drop_from_high_pct:g}% below the 52-week high"
-    if zone.require_below_sma200:
-        rule += " and below the 200-day average"
     weights = {h["symbol"]: h["weight"] for h in holdings}
     ai_cycle = set(policy.sleeves["broad_ai_cycle"])
-    lines = [f"Zone: {rule}."]
-    for entry, tech in result.in_zone:
+    lines = [f"Zone: at least {policy.buy_zone.min_drop_from_high_pct:g}% below the 52-week high."]
+    for entry, quote in result.in_zone:
         tags = [entry.note] if entry.note else []
         if entry.symbol in weights:
             tags.append(f"held, {fmt_weight(weights[entry.symbol])}")
         if entry.symbol in ai_cycle:
             tags.append("AI-cycle")
-        parts = [f"{tech.from_52w_high:+.0f}% from high"]
-        if tech.vs_sma200 is not None:
-            parts.append(f"{tech.vs_sma200:+.0f}% vs 200d")
-        if tech.rsi14 is not None:
-            oversold = " (oversold)" if tech.rsi14 <= zone.rsi_oversold else ""
-            parts.append(f"RSI {tech.rsi14:.0f}{oversold}")
-        if tech.ret_3m is not None:
-            parts.append(f"3m {tech.ret_3m:+.0f}%")
-        parts.append(f"close ${tech.last_close:,.2f} ({tech.last_date})")
+        high = f"${quote.high52:,.2f}"
+        if quote.high52_date:
+            high += f" on {quote.high52_date.isoformat()}"
+        parts = [f"{quote.from_52w_high:+.0f}% from its 52-week high ({high})"]
+        if quote.low52 is not None:
+            parts.append(f"52-week low ${quote.low52:,.2f}")
+        if quote.pe is not None:
+            parts.append(f"P/E {quote.pe:.1f}")
+        parts.append(f"last ${quote.last:,.2f} ({quote.as_of.date().isoformat()})")
         seen = first_seen.get(KEY_PREFIX + entry.symbol, today.isoformat())
         status = "NEW." if seen >= today.isoformat() else f"In the zone since {seen}."
         label = f" ({', '.join(tags)})" if tags else ""
