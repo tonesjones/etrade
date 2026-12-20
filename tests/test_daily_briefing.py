@@ -32,9 +32,10 @@ def check_refreshed_credentials(tmp_path):
         patch.object(daily_briefing, 'ENV_PATH', env_path),
         patch.object(daily_briefing, 'datetime') as clock,
         patch.object(daily_briefing.subprocess, 'run', side_effect=run),
+        patch('builtins.print'),
     ):
         clock.now.return_value = datetime(2026, 10, 22, 9, tzinfo=ET)
-        assert daily_briefing.main(['--no-wait']) == 0
+        assert daily_briefing.main() == 0
     assert launched == ['etrade_auth.py', 'build_briefing_prompt.py']
 
 
@@ -43,85 +44,35 @@ class DailyBriefingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             check_refreshed_credentials(Path(directory))
 
-    def test_reply_identity(self):
-        prompt = 'Prompt ≈ $1M · account …1234\n```json\n{"briefing_id": "today"}\n```'
-        for text, expected in [
-            (prompt + '\n', False),
-            (prompt.replace('≈', '÷').replace('·', 'ú').replace('…', '.'), False),
-            ('```json\n{"briefing_id": "today"}\n```', True),
-            ('{"briefing_id": "yesterday"}', False),
-            ('No JSON here', False),
-            ('```json\ninvalid\n```', False),
-            ('```json\n[]\n```', False),
-        ]:
-            with self.subTest(text=text):
-                self.assertEqual(daily_briefing.is_reply_for(text, 'today', prompt), expected)
-
-    def run_wait(self, clipboard, engine='chatgpt', timeout=60):
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory)
-            (project / 'briefings').mkdir()
-            (project / 'prompts').mkdir()
-            (project / 'briefings/briefing_latest.json').write_text(
-                '{"briefing_id": "today"}', encoding='utf-8'
-            )
-            prompt = 'Prompt {"briefing_id": "today"}'
-            (project / 'prompts/daily_briefing_prompt_latest.md').write_text(
-                prompt, encoding='utf-8'
-            )
-            with (
-                patch.object(daily_briefing, 'ENV_PATH', project / '.env'),
-                patch.object(daily_briefing, 'read_clipboard_text', side_effect=clipboard),
-                patch.object(daily_briefing.time, 'sleep') as sleep,
-                patch.object(daily_briefing.subprocess, 'run') as run,
-                patch('webbrowser.open') as browser,
-                patch('builtins.print') as output,
-            ):
-                run.return_value.returncode = 7
-                result = daily_briefing.wait_for_reply(engine, timeout)
-                return result, run, sleep, browser, output, project
-
-    def test_wait_imports_matching_reply_once(self):
-        result, run, sleep, browser, output, project = self.run_wait([
-            'Prompt {"briefing_id": "today"}',
-            RuntimeError('clipboard busy'),
-            '{"briefing_id": "yesterday"}',
-            '{"briefing_id": "yesterday"}',
-            '{"briefing_id": "today"}',
-        ])
-        self.assertEqual(result, 7)
-        run.assert_called_once_with([
-            daily_briefing.sys.executable, str(project / 'import_response.py'),
-            '--engine', 'chatgpt', '--from-clipboard', '--briefing-id', 'today',
-        ])
-        self.assertEqual(sleep.call_count, 4)
-        sleep.assert_called_with(2)
-        browser.assert_not_called()
-        self.assertEqual(
-            output.call_args_list.count(unittest.mock.call(
-                'Ignoring a reply for a different briefing_id.'
-            )), 1,
-        )
-
-    def test_keyboard_interrupt_does_not_import(self):
-        result, run, *_ = self.run_wait([KeyboardInterrupt()])
-        self.assertEqual(result, 0)
-        run.assert_not_called()
-
-    def test_timeout_does_not_import(self):
-        result, run, sleep, browser, *_ = self.run_wait([], engine='claude', timeout=0)
-        self.assertEqual(result, 1)
-        run.assert_not_called()
-        sleep.assert_not_called()
-        browser.assert_not_called()
-
-    def test_no_wait_does_not_poll(self):
+    def test_runs_builder_without_auth_when_current(self):
         with (
             patch.object(daily_briefing, 'authorization_needed', return_value=False),
             patch.object(daily_briefing.subprocess, 'run') as run,
-            patch.object(daily_briefing, 'read_clipboard_text') as clipboard,
+            patch('builtins.print') as output,
         ):
             run.return_value.returncode = 0
-            self.assertEqual(daily_briefing.main(['--no-wait']), 0)
-            run.assert_called_once()
-            clipboard.assert_not_called()
+            self.assertEqual(daily_briefing.main(), 0)
+        run.assert_called_once()
+        self.assertTrue(str(run.call_args.args[0][1]).endswith('build_briefing_prompt.py'))
+        self.assertIn('Duet', output.call_args.args[0])
+
+    def test_auth_failure_stops_before_build(self):
+        with (
+            patch.object(daily_briefing, 'authorization_needed', return_value=True),
+            patch.object(daily_briefing.subprocess, 'run') as run,
+        ):
+            run.return_value.returncode = 1
+            self.assertEqual(daily_briefing.main(), 1)
+        run.assert_called_once()
+        self.assertTrue(str(run.call_args.args[0][1]).endswith('etrade_auth.py'))
+
+    def test_build_failure_is_returned_without_the_paste_hint(self):
+        with (
+            patch.object(daily_briefing, 'authorization_needed', return_value=False),
+            patch.object(daily_briefing.subprocess, 'run') as run,
+            patch('builtins.print') as output,
+        ):
+            run.return_value.returncode = 3
+            self.assertEqual(daily_briefing.main(), 3)
+        run.assert_called_once()
+        self.assertNotIn('Duet', ' '.join(str(c) for c in output.call_args_list))

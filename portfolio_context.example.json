@@ -24,16 +24,5 @@
       ],
       "missing_information": "What would change the conclusion"
     }
-  },
-  "decision_history": [
-    {
-      "as_of": "YYYY-MM-DD",
-      "scope": "EXAMPLE or Portfolio",
-      "portfolio_action": "KEEP | REDUCE | REPLACE | DEPLOY | NO ACTION",
-      "decision_basis": "THESIS SUPPORTED | ENTRY UNATTRACTIVE | RESEARCH INCOMPLETE | IMPLEMENTATION BLOCKED | TRADE BAR MET",
-      "rationale": "Dated evidence and the decision it supported",
-      "decision_trigger": "Specific observable condition",
-      "approval_state": "NOT APPROVED | USER APPROVED | EXECUTED CONFIRMED"
-    }
-  ]
+  }
 }

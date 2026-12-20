@@ -1,12 +1,10 @@
 """Owner trim rules and reviews for the daily briefing.
 
-Two hard limits are binding: the reply must COMPLY (cut net exposure by at least
-the minimum) or request an EXCEPTION, which stays unresolved until the owner
-approves it in portfolio_context.json ``limit_exceptions``. Concentration above
-the rebalance target and stretched technicals are required reviews: the reply
-must TRIM or HOLD, and the model sizes any trim. A review rests for
-``repeat_days`` only after an accepted answer. import_response.py checks the answers.
-Portfolio history comes from the saved ``briefings/weights_YYYY-MM-DD.json`` snapshots.
+Two hard limits and two required reviews fire whenever their condition holds:
+the direct AI/semi sleeve above its ceiling for several snapshots, a single name
+above the hard cap, a name above the rebalance target, and a stretched winner.
+The model answers each in prose. Portfolio history comes from the saved
+``briefings/weights_YYYY-MM-DD.json`` snapshots.
 """
 
 from __future__ import annotations
@@ -14,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -70,22 +68,17 @@ class Leg:
 
 @dataclass(frozen=True)
 class RuleTrigger:
-    rule_id: str
     kind: str
     scope: str
     symbols: tuple[str, ...]
     min_sell: float
     detail: str
+    plan: tuple[Leg, ...] = ()
+    tax_free: tuple[Leg, ...] = ()
 
     @property
     def binding(self) -> bool:
         return self.kind in BINDING_KINDS
-
-    def to_meta(self) -> dict:
-        row = asdict(self)
-        row["symbols"] = list(self.symbols)
-        row["binding"] = self.binding
-        return row
 
 
 def load_snapshot_history(briefings_dir: Path, today_snap: dict) -> list[dict]:
@@ -283,48 +276,6 @@ def sell_plan(legs: list[Leg], min_sell: float) -> list[Leg]:
     return plan
 
 
-def answered_reviews(context: dict | None, today: str) -> dict[tuple[str, str], str]:
-    """Latest date before today with an accepted answer for each (kind, scope).
-
-    Only replies that import_response.py accepted reach the decision history, so a
-    review that was never answered, or answered in a rejected reply, stays active.
-    """
-    found: dict[tuple[str, str], str] = {}
-    for entry in (context or {}).get("decision_history") or []:
-        if not isinstance(entry, dict):
-            continue
-        as_of = str(entry.get("as_of") or "")[:10]
-        if not as_of or as_of >= today:
-            continue
-        for answer in entry.get("rule_answers") or []:
-            if isinstance(answer, dict) and answer.get("kind"):
-                key = (str(answer["kind"]), str(answer.get("scope")))
-                found[key] = max(found.get(key, ""), as_of)
-    return found
-
-
-def approved_exceptions(context: dict | None, today: str) -> dict[tuple[str, str], dict]:
-    """Owner-approved exceptions to binding limits that are still in force today."""
-    found = {}
-    for row in (context or {}).get("limit_exceptions") or []:
-        if not isinstance(row, dict):
-            continue
-        until = str(row.get("approved_until") or "")
-        try:
-            date.fromisoformat(until)
-        except ValueError:
-            continue
-        if until >= today:
-            found[(str(row.get("kind")), str(row.get("scope")))] = row
-    return found
-
-
-def _recent(answered_on: str | None, today: str, repeat_days: int) -> bool:
-    if not answered_on:
-        return False
-    return (date.fromisoformat(today) - date.fromisoformat(answered_on)).days < repeat_days
-
-
 def stretch_hits(tech: Technicals, rules: TrimRules) -> list[str]:
     hits = []
     if tech.rsi14 is not None and tech.rsi14 >= rules.stretch_rsi:
@@ -345,9 +296,6 @@ class TrimReview:
     technicals_problems: tuple[str, ...]
     today: date
     triggers: tuple[RuleTrigger, ...]
-    plans: dict[str, tuple[Leg, ...]]
-    tax_free: dict[str, tuple[Leg, ...]]
-    exception_notes: tuple[str, ...] = ()
 
 
 def review(
@@ -357,7 +305,6 @@ def review(
     cluster_mv: float,
     history: list[dict],
     as_of: datetime,
-    context: dict | None = None,
     technicals: dict[str, Technicals] | None = None,
     technicals_problems=(),
 ) -> TrimReview:
@@ -373,23 +320,12 @@ def review(
         today=as_of.date(),
     )
     if rules is None or grand_total <= 0:
-        return TrimReview(**base, triggers=(), plans={}, tax_free={})
+        return TrimReview(**base, triggers=())
 
-    today = as_of.strftime("%Y-%m-%d")
-    answered = answered_reviews(context, today)
-    exceptions = approved_exceptions(context, today)
-    notes: list[str] = []
     found: list[tuple[str, str, tuple[str, ...], float, float, str]] = []
 
     def binding(kind, scope, symbols, cut, detail):
-        approved = exceptions.get((kind, scope))
-        if approved is None:
-            found.append((kind, scope, symbols, cut, cut, detail))
-            return
-        notes.append(
-            f"- {kind} ({scope}): owner-approved exception until "
-            f"{approved['approved_until']}. {approved.get('note') or ''}".rstrip()
-        )
+        found.append((kind, scope, symbols, cut, cut, detail))
 
     streak = base["sleeve_streak"]
     cut = max(0.0, cluster_mv - grand_total * policy.cluster_soft_cap_pct / 100)
@@ -419,13 +355,12 @@ def review(
                 f"{rules.single_name_hard_cap_pct:g}% hard cap. Sell at least "
                 f"**{fmt_money(excess)}** to return to {target:g}%.",
             )
-        elif excess > 0 and not _recent(answered.get(("REBALANCE", symbol)), today,
-                                        rules.repeat_days):
+        elif excess > 0:
             found.append((
                 "REBALANCE", symbol, h["symbols"], 0.0, excess,
                 f"{name} is {fmt_weight(h['weight'])}, above the {target:g}% target. "
                 f"Selling {fmt_money(excess)} would bring it back to {target:g}%. "
-                "TRIM (you size it) or HOLD.",
+                "Decide whether to trim, and size any trim yourself.",
             ))
 
     for h in holdings:
@@ -438,25 +373,22 @@ def review(
             hits
             and (h.get("total_gain") or 0) > 0
             and h["market_value"] >= policy.analyze_market_value_floor
-            and not _recent(answered.get(("STRETCHED", symbol)), today, rules.repeat_days)
         ):
             found.append((
                 "STRETCHED", symbol, (symbol,), 0.0, 0.0,
                 f"{symbol} looks stretched: {'; '.join(hits)}, with an unrealized gain of "
-                f"{fmt_signed_money(h['total_gain'])}. TRIM to take some profit, or HOLD.",
+                f"{fmt_signed_money(h['total_gain'])}. Decide whether to take some profit.",
             ))
 
-    triggers, plans, tax_free = [], {}, {}
-    for index, (kind, scope, symbols, minimum, amount, detail) in enumerate(found, start=1):
-        trigger = RuleTrigger(f"R{index}", kind, scope, symbols, round(minimum, 2), detail)
-        triggers.append(trigger)
+    triggers = []
+    for kind, scope, symbols, minimum, amount, detail in found:
         legs = candidate_legs(results, symbols, as_of, rules)
-        plans[trigger.rule_id] = tuple(sell_plan(legs, amount) if amount > 0 else legs)
-        tax_free[trigger.rule_id] = tuple(leg for leg in legs if leg.tax_bucket != "taxable")
-    return TrimReview(
-        **base, triggers=tuple(triggers), plans=plans, tax_free=tax_free,
-        exception_notes=tuple(notes),
-    )
+        triggers.append(RuleTrigger(
+            kind, scope, symbols, round(minimum, 2), detail,
+            plan=tuple(sell_plan(legs, amount) if amount > 0 else legs),
+            tax_free=tuple(leg for leg in legs if leg.tax_bucket != "taxable"),
+        ))
+    return TrimReview(**base, triggers=tuple(triggers))
 
 
 def _pct(value: float | None) -> str:
@@ -577,16 +509,16 @@ def format_rule_triggers(trim: TrimReview) -> str:
     if rules is None:
         return "- Trim rules are off (no `trim_rules` in portfolio_policy.json)."
     if not trim.triggers:
-        return "\n".join(trim.exception_notes) or "- No rule or review fired today."
-    lines = list(trim.exception_notes)
+        return "- No rule or review fired today."
+    lines = []
     for trigger in trim.triggers:
-        answer = "binding: COMPLY or EXCEPTION" if trigger.binding else "review: TRIM or HOLD"
-        lines.append(f"- **{trigger.rule_id} {trigger.kind}** ({answer}): {trigger.detail}")
-        plan = trim.plans.get(trigger.rule_id) or ()
+        label = "limit" if trigger.binding else "review"
+        lines.append(f"- **{trigger.kind}** ({label}): {trigger.detail}")
+        plan = trigger.plan
         if not plan:
             continue
         if trigger.kind == "STRETCHED":
-            free = sum(leg.value for leg in trim.tax_free.get(trigger.rule_id) or ())
+            free = sum(leg.value for leg in trigger.tax_free)
             lines.append(
                 f"  Untaxed IRA/Roth shares: {fmt_money(free)}. "
                 f"Selling the whole position: {_tax_text(plan)}."
