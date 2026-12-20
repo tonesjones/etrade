@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Build a ready-to-paste Daily Portfolio Action Briefing prompt
-with LIVE E*TRADE portfolio values already filled in (no static placeholders).
+Build the daily packet for the Duet stocks channel from LIVE E*TRADE portfolio values,
+or print the standing instructions that the packet relies on.
 
-The instruction layer is a portfolio decision engine (constraints → factor
-budget → thesis/valuation → tax/lot → opportunity cost), not a stock checklist.
+The script does the arithmetic and decides what needs attention (alerts.py); the model
+in the channel researches and judges only that. Wording lives in templates/.
 """
 
 from __future__ import annotations
@@ -14,20 +14,25 @@ import re
 import sys
 from argparse import ArgumentParser
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from alerts import (
+    AlertSet,
+    compute_alerts,
+    format_sell_line,
+    load_alert_state,
+    save_alert_state,
+    sell_legs,
+    track_first_seen,
+)
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
 from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tests
-    _changed_observation_symbols,
-    _changed_weight_symbols,
-    _snapshot_coverage,
-    format_daily_delta,
-    format_observed_delta,
     load_prior_observation,
     load_prior_snapshot,
     observation_snapshot_dict,
+    observed_changes,
     parse_snapshot_from_prompt,
     save_observation_snapshot,
     save_weights_snapshot,
@@ -48,48 +53,35 @@ from get_portfolio import (
     long_term_date,
     lot_term_conflict,
     lot_term_split,
-    now_et,
     save_portfolio_block,
     term_from_lot,
 )
-from market_data import load_technicals
-from portfolio_policy import active_policy, combine_share_classes, load_policy, set_active_policy
-from trim_rules import (
-    TrimReview,
-    format_risk_signals,
-    format_rule_triggers,
-    load_snapshot_history,
-)
-from trim_rules import review as review_trim_rules
+from market_data import MARKET_SYMBOLS, MAX_CLOSE_AGE_DAYS, Technicals, is_stale, load_technicals
+from portfolio_policy import active_policy, load_policy, set_active_policy
+from trim_rules import load_snapshot_history, portfolio_signal
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUT_DIR = PROJECT_ROOT / "prompts"
 BRIEFINGS_DIR = PROJECT_ROOT / "briefings"
 CONTEXT_PATH = PROJECT_ROOT / "portfolio_context.json"
 MANUAL_HOLDINGS_PATH = PROJECT_ROOT / "docs" / "manual-stock-plan-holdings.md"
+PACKET_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "daily_packet.md"
+INSTRUCTIONS_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "channel_instructions.md"
+ALERT_STATE_NAME = "alert_state.json"
+FULL_SEPARATOR = "\n\n---\n\n"
 
 
 @dataclass(frozen=True)
 class BriefingBuildResult:
-    prompt: str
+    packet: str
     weights_snapshot: dict
     observation_snapshot: dict
+    first_seen: dict
 
 
-@dataclass(frozen=True)
-class BriefingOutputPolicy:
-    mode: str
-    material_symbols: tuple[str, ...]
-    # Why each material symbol is in focus, and the sized names that are only monitored.
-    focus_reasons: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    monitor_symbols: tuple[str, ...] = ()
-    deferred_focus_reasons: tuple[tuple[str, tuple[str, ...]], ...] = ()
-
-# User-editable decision policy (portfolio_policy.json).
-
-
-def load_portfolio_context(path: Path = CONTEXT_PATH) -> tuple[dict, str]:
+def load_portfolio_context(path: Path | None = None) -> tuple[dict, str]:
     """Load optional, user-maintained research and decision continuity data."""
+    path = path or CONTEXT_PATH
     if not path.exists():
         return {}, "_No portfolio_context.json found; use the example file to add research continuity._"
     try:
@@ -155,8 +147,6 @@ def _manual_is_api_covered(manual: dict, results: list[dict] | None) -> bool:
             if sorted(api_lots) == expected_lots:
                 return True
     return False
-
-
 def format_manual_supplement(
     manual: dict | None,
     results: list[dict] | None,
@@ -164,13 +154,15 @@ def format_manual_supplement(
     as_of: datetime,
     quote: tuple[float, datetime] | None = None,
     quote_error: Exception | None = None,
+    with_lots: bool = False,
 ) -> tuple[str, dict]:
-    """Render manual lots separately from API totals and return identity data."""
+    """Compact SNPS stock-plan lines (outside the API accounts) and the identity data.
+
+    The lot table is added only when ``with_lots`` is set, which the build does when
+    SNPS has an alert. Returns empty text when no manual file is configured.
+    """
     if not manual:
-        return (
-            "**Manual stock-plan supplement:** unavailable. Combined exposure is incomplete.",
-            {"coverage": "missing", "lots": [], "price": None, "price_as_of": None},
-        )
+        return "", {"coverage": "missing", "lots": [], "price": None, "price_as_of": None}
     identity = {
         "coverage": "manual",
         "lots": manual["lots"],
@@ -183,10 +175,8 @@ def format_manual_supplement(
     if _manual_is_api_covered(manual, results):
         identity["coverage"] = "api"
         return (
-            "**Manual stock-plan supplement:** the "
-            f"{fmt_qty(manual['total_shares'])} SNPS shares appear already covered by "
-            "an API holding with the same total quantity, so they are not added again. Broker "
-            "reconciliation remains limited to API-covered accounts.",
+            f"- The {fmt_qty(manual['total_shares'])} stock-plan SNPS shares are already "
+            "covered by an API holding with the same quantity, so they are not added again.",
             identity,
         )
 
@@ -206,39 +196,22 @@ def format_manual_supplement(
             price_as_of = quote_timestamp
         else:
             quote_price = quote_timestamp = None
-    rows = [
-        "| Symbol | Acquired | Type | Shares | Estimated basis/share |",
-        "|---|---|---|---:|---:|",
-    ]
-    rows.extend(
-        f"| SNPS | {lot['acquired']} | {lot['benefit_type']} | {fmt_qty(lot['shares'])} | "
-        f"${lot['estimated_basis_per_share']:,.2f} unverified |"
-        for lot in manual["lots"]
-    )
-    quote_failure_reason = None
-    if quote_error is not None:
-        detail = " ".join(str(quote_error).split())
-        detail = re.sub(
-            r"(?i)\b(consumer[_ -]?(?:key|secret)|access[_ -]?token(?:[_ -]?secret)?|oauth[_ -]?token)\b\s*[:=]\s*[^,;\s]+",
-            r"\1=[redacted]",
-            detail,
-        )
-        detail = detail[:180]
-        quote_failure_reason = f"{type(quote_error).__name__}: {detail}" if detail else type(quote_error).__name__
     lines = [
-        "**Manual SNPS stock-plan supplement** (outside API-covered accounts; not trade funding):",
-        *rows,
-        f"- Manual shares: **{fmt_qty(manual['total_shares'])} SNPS** across "
-        f"{len(manual['lots'])} owner-maintained lots. Estimated basis is unverified.",
+        f"- **{fmt_qty(manual['total_shares'])} SNPS** in {len(manual['lots'])} owner-maintained "
+        "stock-plan lots, outside the API accounts. Estimated basis is unverified."
     ]
     if price is None:
-        lines.append(
-            "- **Combined valuation/exposure incomplete:** no current SNPS price is present in "
-            "the API-covered holdings. Obtain a current quote with a date before drawing combined-portfolio "
-            "conclusions. The historical reference quote in the supplement is not used."
-        )
         if quote_error is not None:
-            lines.append(f"- Quote lookup unavailable: {quote_failure_reason}.")
+            detail = " ".join(str(quote_error).split())
+            detail = re.sub(
+                r"(?i)\b(consumer[_ -]?(?:key|secret)|access[_ -]?token(?:[_ -]?secret)?|oauth[_ -]?token)\b\s*[:=]\s*[^,;\s]+",
+                r"\1=[redacted]",
+                detail,
+            )[:180]
+            reason = f"{type(quote_error).__name__}: {detail}" if detail else type(quote_error).__name__
+            lines.append(f"- Quote failed: combined exposure incomplete ({reason}).")
+        else:
+            lines.append("- No current SNPS price: combined exposure incomplete.")
     else:
         manual_value = manual["total_shares"] * price
         api_snps_value = sum(h.get("market_value") or 0.0 for h in api_snps)
@@ -251,17 +224,21 @@ def format_manual_supplement(
             "quote_timestamp": quote_timestamp.isoformat() if quote_timestamp else None,
         })
         lines.append(
-            f"- Price: **${price:,.2f}**, timestamped {price_as_of:%Y-%m-%d %H:%M %Z}. "
-            f"Manual value **{fmt_money(manual_value)}**."
+            f"- ${price:,.2f} at {price_as_of:%Y-%m-%d %H:%M %Z}: stock-plan value "
+            f"{fmt_money(manual_value)}. Combined total {fmt_money(combined_total)}; combined "
+            f"SNPS exposure {fmt_money(combined_snps)} ({combined_snps / combined_total * 100:.1f}%)."
         )
-        lines.append(
-            f"- API-covered total **{fmt_money(api_total)}**; combined total including the manual "
-            f"shares **{fmt_money(combined_total)}**; combined SNPS exposure "
-            f"**{fmt_money(combined_snps)} ({combined_snps / combined_total * 100:.1f}%)**."
+    if with_lots:
+        lines += [
+            "",
+            "| Acquired | Type | Shares | Estimated basis/share |",
+            "|---|---|---:|---:|",
+        ]
+        lines.extend(
+            f"| {lot['acquired']} | {lot['benefit_type']} | {fmt_qty(lot['shares'])} | "
+            f"${lot['estimated_basis_per_share']:,.2f} unverified |"
+            for lot in manual["lots"]
         )
-    lines.append(
-        "- Keep broker reconciliation, account cash, and trade funding confined to API-covered accounts."
-    )
     return "\n".join(lines), identity
 
 
@@ -279,9 +256,12 @@ def format_owner_profile(context: dict) -> str:
         ("Hard position limit", "hard_position_limit"),
         ("Wash-sale scope", "wash_sale_scope"),
     ]
-    return "\n".join(
-        f"- **{label}:** {profile.get(key) or 'UNKNOWN'}" for label, key in fields
-    )
+    lines = [f"- **{label}:** {profile.get(key) or 'UNKNOWN'}" for label, key in fields]
+    preferences = profile.get("preferences")
+    if isinstance(preferences, list) and preferences:
+        lines.append("- **Preferences:**")
+        lines.extend(f"  - {item}" for item in preferences)
+    return "\n".join(lines)
 
 
 def format_research_records(context: dict) -> str:
@@ -317,33 +297,22 @@ def format_context_block(context: dict) -> str:
     """Owner profile always; research notes only when supplied."""
     profile = context.get("owner_profile")
     filled = isinstance(profile, dict) and any(
-        str(value).strip().upper() not in ("", "UNKNOWN") for value in profile.values()
+        str(value).strip().upper() not in ("", "UNKNOWN", "[]") for value in profile.values()
     )
     if filled:
         parts = ["**Owner profile** (user-maintained; treat blanks as UNKNOWN):\n" + format_owner_profile(context)]
     else:
         parts = [
             "**Owner profile:** not supplied. Treat horizon, tax rate, liquidity needs, and hard "
-            "limits as UNKNOWN; flag one only where it would change a REDUCE, REPLACE, or DEPLOY."
+            "limits as UNKNOWN; flag one only where it would change a sale or a purchase."
         ]
     if isinstance(context.get("research"), dict) and context["research"]:
         parts.append(
-            f"**Your research notes** (updated {context.get('updated_at', 'date not recorded')}; "
-            "start from these and refresh anything dated before the last snapshot):\n"
+            f"**My research notes** (updated {context.get('updated_at', 'date not recorded')}; "
+            "start from these and refresh anything dated before the last packet):\n"
             + format_research_records(context)
         )
     return "\n\n".join(parts)
-
-
-def sleeve_member_text(symbols: tuple[str, ...]) -> str:
-    return " ".join(symbols)
-
-
-def broad_ai_sleeve_label() -> str:
-    extras = [s for s in active_policy().sleeves["broad_ai_cycle"] if s not in active_policy().sleeves["direct_ai_semi"]]
-    if extras:
-        return "direct + " + " ".join(extras)
-    return "direct"
 
 
 def consolidate(results, grand_total: float):
@@ -490,9 +459,26 @@ def _held_in(h: dict) -> str:
     return " · ".join(f"{name} {fmt_money(mv)}" for name, mv in parts)
 
 
-def format_holdings_table(holdings: list[dict], results, as_of: datetime) -> str:
-    """One row per ticker: weight, value, P/L, account split, and taxable gain by term."""
+def _tech_cells(tech: Technicals | None, today) -> tuple[str, str, str]:
+    """vs 200-day, RSI and distance from the 52-week high; a dash when missing or stale."""
+    if tech is None or is_stale(tech, today):
+        return "—", "—", "—"
+    return (
+        "—" if tech.vs_sma200 is None else f"{tech.vs_sma200:+.0f}%",
+        "—" if tech.rsi14 is None else f"{tech.rsi14:.0f}",
+        f"{tech.from_52w_high:+.0f}%",
+    )
+
+
+def format_holdings_table(
+    holdings: list[dict],
+    results,
+    as_of: datetime,
+    technicals: dict[str, Technicals] | None = None,
+) -> str:
+    """One row per ticker: weight, value, P/L, account split, taxable gain by term, technicals."""
     gains = taxable_gain_by_term(results, as_of)
+    technicals = technicals or {}
     rows = []
     for h in holdings:
         symbol = h["symbol"]
@@ -513,20 +499,21 @@ def format_holdings_table(holdings: list[dict], results, as_of: datetime) -> str
             if term["unk_mv"] >= 1:
                 parts.append(f"term unknown on {fmt_money(term['unk_mv'])} of value")
             taxable = " · ".join(parts) or "≈ $0"
+        vs200, rsi, from_high = _tech_cells(technicals.get(symbol), as_of.date())
         rows.append(
             f"| {symbol}{alias} | {fmt_weight(h['weight'])} | {fmt_money(h['market_value'])} | "
-            f"${h['price']:,.2f} | {pl} | {_held_in(h)} | {taxable} |"
+            f"{pl} | {_held_in(h)} | {taxable} | {vs200} | {rsi} | {from_high} |"
         )
     if not rows:
         return "_No non-cash holdings._"
     return (
-        "| Ticker | Weight | Value | Price | Unrealized P/L | Held in | Taxable gain by term |\n"
-        "|---|---:|---:|---:|---:|---|---|\n" + "\n".join(rows)
+        "| Ticker | Weight | Value | P/L | Held in | Taxable gain by term | vs 200d | RSI | From high |\n"
+        "|---|---:|---:|---:|---|---|---:|---:|---:|\n" + "\n".join(rows)
     )
 
 
 def format_focus_lots(results, symbols, as_of: datetime) -> str:
-    """Taxable lots for focus names, so a proposed sale can name the exact lot."""
+    """Taxable lots for the named symbols, so a proposed sale can name the exact lot."""
     wanted = set(symbols)
     rows = []
     for result in results or []:
@@ -575,9 +562,8 @@ def format_focus_lots(results, symbols, as_of: datetime) -> str:
         return ""
     rows.sort(key=lambda row: (row[0], row[1]))
     return (
-        "**Taxable lots for focus names** (identify a lot by account and acquired date):\n\n"
         "| Ticker | Acct | Acquired | Qty | Cost/share | Unrealized | Term | Turns LT in |\n"
-        "|---|---|---|---:|---:|---:|---|---|\n" + "\n".join(row[2] for row in rows) + "\n"
+        "|---|---|---|---:|---:|---:|---|---|\n" + "\n".join(row[2] for row in rows)
     )
 
 
@@ -588,15 +574,6 @@ def sleeve_stats(holdings: list[dict], symbols: tuple[str, ...], total: float):
     return mv, w, [h["symbol"] for h in members]
 
 
-def review_size(holding: dict) -> float:
-    """Dollar size for review floors: the larger of market value and cost basis.
-
-    Using market value alone meant a position that kept falling eventually dropped
-    below the floor and out of review: the worse the loss, the less visible it was.
-    """
-    return max(holding.get("market_value") or 0.0, holding.get("total_cost") or 0.0)
-
-
 def top5_noncash_weight(values: dict[str, float], total: float) -> float:
     """Top-5 concentration over non-cash positions (cash is not concentration risk)."""
     if total <= 0:
@@ -605,414 +582,111 @@ def top5_noncash_weight(values: dict[str, float], total: float) -> float:
     return sum(ranked[:5]) / total * 100
 
 
-def _loss_lots(holding: dict, as_of: datetime) -> list[dict]:
-    """Lots individually below the harvest threshold, worst first."""
-    threshold = active_policy().harvest_loss_dollars
-    out = []
-    for lot in holding.get("lots") or []:
-        gain = lot.get("total_gain")
-        if gain is None or gain >= threshold:
-            continue
-        acquired = lot.get("acquired")
-        out.append(
-            {
-                "acquired": acquired.strftime("%Y-%m-%d") if acquired else None,
-                "qty": lot.get("qty") or 0.0,
-                "total_gain": gain,
-                "term": term_from_lot(lot, as_of),
-            }
-        )
-    out.sort(key=lambda row: row["total_gain"])
-    return out
+def _render(path: Path, **fields) -> str:
+    """Fill a template's ``{placeholders}``; collapse the blank lines empty sections leave."""
+    text = path.read_text(encoding="utf-8").format(**fields)
+    return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
 
 
-def taxable_harvest_reviews(results, as_of: datetime | None = None) -> list[dict]:
-    """Return account-level taxable-loss reviews from the source positions.
+def render_instructions(context: dict) -> str:
+    """Standing channel instructions from policy limits and the owner's private context."""
+    policy = active_policy()
+    rules = policy.trim_rules
+    return _render(
+        INSTRUCTIONS_TEMPLATE_PATH,
+        single_name_cap=policy.single_name_cap_pct,
+        hard_cap=rules.single_name_hard_cap_pct if rules else 100.0,
+        cluster_no_add=policy.cluster_do_not_increase_pct,
+        cluster_soft_cap=policy.cluster_soft_cap_pct,
+        risk_off_glide=policy.risk_off_glide_pct,
+        direct_members=", ".join(policy.sleeves["direct_ai_semi"]),
+        broad_members=", ".join(policy.sleeves["broad_ai_cycle"]),
+        owner_profile=format_context_block(context),
+    )
 
-    This deliberately avoids consolidated ticker P/L: an IRA gain in the same
-    ticker must not hide a taxable loss that still requires review. A position
-    is flagged when its net P/L or any single lot is below the harvest threshold,
-    since a net-gain position can still hold a losing lot worth harvesting.
-    """
-    as_of = as_of or now_et()
-    reviews = []
-    seen: set[tuple[str, str]] = set()
+
+def _section(heading: str, body: str) -> str:
+    return f"## {heading}\n\n{body}" if body else ""
+
+
+def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime) -> str:
+    today = as_of.date().isoformat()
+    new_lines: list[str] = []
+    old_lines: list[str] = []
+    for alert in found.alerts:
+        seen = first_seen.get(alert.key, today)
+        if seen >= today:
+            new_lines.append(f"- **NEW · {alert.symbol}:** {alert.text}")
+            if alert.sell_candidate:
+                sell = format_sell_line(sell_legs(alert, results, as_of))
+                if sell:
+                    new_lines.append(sell)
+        else:
+            old_lines.append(f"- ongoing since {seen} · {alert.symbol}: {alert.text}")
+    return "\n".join(new_lines + old_lines) or "_No alerts today._"
+
+
+def format_ongoing(found: AlertSet, first_seen: dict, today: str) -> str:
+    return "\n".join(
+        f"- {condition.text} (since {first_seen.get(condition.key, today)})."
+        for condition in found.conditions
+    )
+
+
+def format_cash_by_account(results) -> str:
+    lines = []
     for result in results or []:
-        if result.get("error") or result.get("tax_bucket") != "taxable":
+        if result.get("error"):
             continue
-        label = result.get("label") or "Taxable account"
-        account = account_tail(label) or label
+        cash: dict[str, float] = defaultdict(float)
         for holding in result.get("holdings") or []:
             symbol = holding.get("symbol") or ""
-            if not symbol or is_cash_symbol(symbol):
-                continue
-            if review_size(holding) < active_policy().analyze_market_value_floor:
-                continue
-            total_gain = holding.get("total_gain")
-            loss_lots = _loss_lots(holding, as_of)
-            position_loss = total_gain is not None and total_gain < active_policy().harvest_loss_dollars
-            if not (position_loss or loss_lots) or (account, symbol) in seen:
-                continue
-            seen.add((account, symbol))
-            reviews.append(
-                {
-                    "symbol": symbol,
-                    "account": account,
-                    "quantity": holding.get("quantity") or 0.0,
-                    "market_value": holding.get("market_value") or 0.0,
-                    "total_gain": total_gain,
-                    "loss_lots": loss_lots,
-                }
-            )
-    return reviews
-
-
-def format_observable_reviews(harvest_reviews: list[dict], breaches: list[dict]) -> str:
-    """Format deterministic review flags. These are never approvals or orders."""
-    lines = []
-    for row in harvest_reviews:
-        total_gain = row.get("total_gain")
-        if total_gain is not None and total_gain < active_policy().harvest_loss_dollars:
-            pnl = f"unrealized loss -{fmt_money(abs(total_gain))}"
-        else:
-            pnl = f"position P/L {fmt_signed_money(total_gain or 0.0)}"
-        lots = row.get("loss_lots") or []
-        lot_text = ""
-        if lots:
-            parts = [
-                f"{lot['acquired'] or 'date unknown'} qty {fmt_qty(lot['qty'])} "
-                f"{fmt_signed_money(lot['total_gain'])} {lot['term']}"
-                for lot in lots
-            ]
-            lot_text = "; losing lots: " + "; ".join(parts)
-        lines.append(
-            f"- **{row['symbol']} / {row['account']} — taxable loss review:** "
-            f"qty {fmt_qty(row['quantity'])}; value {fmt_money(row['market_value'])}; "
-            f"{pnl}{lot_text}."
-        )
-    for holding in breaches:
-        lines.append(
-            f"- **{'+'.join(holding['symbols'])} — concentration review:** "
-            f"{fmt_weight(holding['weight'])} exceeds the "
-            f"{active_policy().single_name_cap_pct:g}% soft maximum."
-        )
-    if not lines:
-        return "- No automated TLH or single-name concentration review flags."
-    return "\n".join(lines)
-
-
-def must_analyze_holdings(
-    holdings: list[dict], required_harvest_symbols: set[str] | None = None
-) -> list[dict]:
-    """Names that must appear in the briefing position table.
-
-    Harvest and material-loss names stay in even when they sit under the weight floor.
-    """
-    out = []
-    for h in holdings:
-        sym = h.get("symbol") or ""
-        if is_cash_symbol(sym):
+            if is_cash_symbol(symbol):
+                cash[symbol] += holding.get("market_value") or 0.0
+        if not any(value >= 1 for value in cash.values()):
             continue
-        reasons: list[str] = []
-        if (h.get("weight") or 0.0) >= active_policy().analyze_weight_floor_pct:
-            reasons.append("weight")
-        tg = h.get("total_gain")
-        tgp = h.get("total_gain_pct")
-        sized = review_size(h) >= active_policy().analyze_market_value_floor
-        if required_harvest_symbols is not None:
-            harvest_required = sym in required_harvest_symbols
-        else:
-            taxable_mv = h.get("taxable_mv") or 0.0
-            harvest_required = (
-                sized and taxable_mv > 0 and tg is not None and tg < active_policy().harvest_loss_dollars
-            )
-        if harvest_required:
-            reasons.append("harvest")
-        if (
-            sized
-            and tg is not None
-            and (tg <= active_policy().material_loss_dollars or (tgp is not None and tgp <= active_policy().material_loss_pct))
-        ):
-            reasons.append("loss")
-        if reasons:
-            row = dict(h)
-            row["analyze_reasons"] = reasons
-            out.append(row)
-    return out
+        label = result.get("label") or ""
+        name = label.split(" / ")[0].split(" (")[0]
+        tail = account_tail(label)
+        shown = f"{name} {tail}" if tail and tail not in name else name
+        kind = {"traditional": "IRA", "roth": "Roth"}.get(result.get("tax_bucket"), "taxable")
+        ordered = sorted(cash, key=lambda s: (s != "CASH", s))
+        amounts = " · ".join(f"{symbol} {fmt_money(cash[symbol])}" for symbol in ordered)
+        lines.append(f"- {shown} ({kind}): {amounts}")
+    return "\n".join(lines) or "_No cash or cash equivalents in the API accounts._"
 
 
-NEAR_LIMIT_PP = 1.0
+def _pct(value: float | None) -> str:
+    return "—" if value is None else f"{value:+.1f}%"
 
 
-def _loss_reason_text(row: dict) -> str:
-    tgp, tg = row.get("total_gain_pct"), row.get("total_gain")
-    return f"material loss ({tgp:+.0f}%)" if tgp is not None else f"material loss ({fmt_money(tg)})"
-
-
-def format_focus_block(output_policy: BriefingOutputPolicy) -> str:
-    """One focus list with the reason each name is in it, plus monitor-only names."""
-    lines = [
-        f"- **{symbol}** — {'; '.join(reasons)}"
-        for symbol, reasons in output_policy.focus_reasons
-    ] or ["- None today. Scan the monitor names only."]
-    if output_policy.monitor_symbols:
-        deferred = dict(output_policy.deferred_focus_reasons)
-        monitor = [symbol for symbol in output_policy.monitor_symbols if symbol not in deferred]
-        parts = [", ".join(monitor)] if monitor else []
-        if deferred:
-            parts.append("deferred from focus today: " + ", ".join(
-                f"{symbol} ({'; '.join(reasons)})" for symbol, reasons in deferred.items()
-            ))
-        lines.append(
-            "\n**Monitor only** (no write-up unless research finds a material, "
-            "company-specific event): " + "; ".join(parts)
-        )
-    return "\n".join(lines)
-
-
-def briefing_output_policy(
-    holdings: list[dict],
-    harvest_reviews: list[dict],
-    breaches: list[dict],
-    today_snap: dict,
-    prior_snap: dict | None,
-    today_observation: dict,
-    prior_observation: dict | None,
-    trim: TrimReview | None = None,
-) -> BriefingOutputPolicy:
-    """Choose compact daily output or expanded decision-day output."""
-    weight_changes = _changed_weight_symbols(today_snap, prior_snap)
-    observation_changes = _changed_observation_symbols(today_observation, prior_observation)
-
-    first_run = prior_snap is None and prior_observation is None
-    decision_day = first_run or bool(weight_changes or observation_changes)
-    if prior_snap:
-        prior_breaches = set(prior_snap.get("breaches") or [])
-        current_breaches = {row["symbol"] for row in breaches}
-        decision_day = decision_day or prior_breaches != current_breaches
-
-    required = must_analyze_holdings(
-        holdings, {row["symbol"] for row in harvest_reviews}
-    )
-    reasons: dict[str, list[str]] = defaultdict(list)
-    priorities: dict[str, int] = {}
-
-    def add_reason(symbol: str, reason: str, priority: int) -> None:
-        if reason not in reasons[symbol]:
-            reasons[symbol].append(reason)
-        priorities[symbol] = min(priorities.get(symbol, priority), priority)
-
-    if trim is not None:
-        for trigger in trim.triggers:
-            if trigger.kind == "SLEEVE":
-                for leg in trigger.plan:
-                    add_reason(leg.symbol, "in the SLEEVE sell plan", 0)
-            else:
-                add_reason(trigger.scope, trigger.kind, 0)
-    cap = active_policy().single_name_cap_pct
-    for row in breaches:
-        add_reason(row["symbol"], f"above {cap:g}% single-name limit", 1)
-    for row in harvest_reviews:
-        add_reason(row["symbol"], "taxable loss review", 3)
-    for symbol in sorted(weight_changes):
-        add_reason(symbol, "weight moved ≥ 0.5 pp since last snapshot", 6)
-    for symbol in sorted(observation_changes):
-        add_reason(symbol, "quantity or lot change since last snapshot", 5)
-    for h in combine_share_classes(holdings):
-        if not is_cash_symbol(h["symbol"]) and cap - NEAR_LIMIT_PP <= h["weight"] <= cap:
-            add_reason(h["symbol"], f"within {NEAR_LIMIT_PP:g} pp of {cap:g}% single-name limit", 2)
-    # Losses qualify every day; size alone qualifies only on a decision day.
-    floor = active_policy().analyze_weight_floor_pct
-    for row in required:
-        if "loss" in row["analyze_reasons"]:
-            add_reason(row["symbol"], _loss_reason_text(row), 4)
-        if decision_day and "weight" in row["analyze_reasons"]:
-            add_reason(row["symbol"], f"weight ≥ {floor:g}%", 7)
-    order = {h["symbol"]: -(h.get("market_value") or 0.0) for h in holdings}
-    ranked = sorted(reasons, key=lambda s: (priorities[s], order.get(s, 0.0), s))
-    focus = sorted(ranked[:active_policy().max_focus_names], key=lambda s: (order.get(s, 0.0), s))
-    deferred = ranked[active_policy().max_focus_names:]
-    monitor = [row["symbol"] for row in required if row["symbol"] not in reasons] + deferred
-    return BriefingOutputPolicy(
-        mode="DECISION DAY" if decision_day else "ROUTINE DAY",
-        material_symbols=tuple(sorted(focus)),
-        focus_reasons=tuple((s, tuple(reasons[s])) for s in focus),
-        monitor_symbols=tuple(monitor),
-        deferred_focus_reasons=tuple((s, tuple(reasons[s])) for s in deferred),
-    )
-
-
-def min_cut_to_cap(mv: float, total: float, cap_pct: float) -> float:
-    if total <= 0:
-        return 0.0
-    return max(0.0, mv - total * cap_pct / 100.0)
-
-
-def format_constraint_math(holdings, grand_total: float, cluster_mv: float) -> str:
+def format_market(technicals: dict[str, Technicals], problems, history, as_of: datetime) -> str:
     lines = []
-    for h in combine_share_classes(holdings):
-        if is_cash_symbol(h["symbol"]) or h["weight"] <= active_policy().single_name_cap_pct:
+    for symbol in MARKET_SYMBOLS:
+        tech = technicals.get(symbol)
+        if tech is None:
             continue
-        cut = min_cut_to_cap(h["market_value"], grand_total, active_policy().single_name_cap_pct)
-        new_w = (h["market_value"] - cut) / grand_total * 100 if grand_total else 0
+        rsi = "—" if tech.rsi14 is None else f"{tech.rsi14:.0f}"
+        stale = f" Stale: the close is more than {MAX_CLOSE_AGE_DAYS} days old." if is_stale(
+            tech, as_of.date()
+        ) else ""
         lines.append(
-            f"- **{'+'.join(h['symbols'])}** {fmt_weight(h['weight'])}: "
-            f"min **{fmt_money(cut)}** to restore {active_policy().single_name_cap_pct:g}% "
-            f"(→ {fmt_weight(new_w)}). Larger is optional."
+            f"- **{symbol}:** {_pct(tech.vs_sma50)} vs 50d, {_pct(tech.vs_sma200)} vs 200d, "
+            f"RSI {rsi}, {_pct(tech.from_52w_high)} from high, 1m {_pct(tech.ret_1m)}, "
+            f"3m {_pct(tech.ret_3m)} (close {tech.last_date}).{stale}"
         )
-    c40 = min_cut_to_cap(cluster_mv, grand_total, active_policy().cluster_soft_cap_pct)
-    c38 = min_cut_to_cap(cluster_mv, grand_total, active_policy().cluster_do_not_increase_pct)
-    if c40 > 0:
+    if not lines or problems:
         lines.append(
-            f"- Direct AI/semi: **{fmt_money(c40)}** to {active_policy().cluster_soft_cap_pct:g}%; "
-            f"**{fmt_money(c38)}** to {active_policy().cluster_do_not_increase_pct:g}%. Do not add. "
-            "Rule triggers show which shares are untaxed."
+            "- Technicals missing: " + ("; ".join(problems) if problems else "none loaded") + "."
         )
-    if not lines:
-        return "- No single-name or cluster cap currently requires a sale."
+    signal = portfolio_signal(history)
+    if signal is not None:
+        lines.append(
+            f"- **Portfolio:** {signal.drawdown_pct:.1f}% from its tracked peak of "
+            f"{fmt_money(signal.peak)} on {signal.peak_date} (now {fmt_money(signal.total)}; "
+            "totals include deposits and withdrawals)."
+        )
     return "\n".join(lines)
-
-
-def format_marginal_10k(
-    holdings,
-    grand_total: float,
-    cluster_mv: float,
-    broad_mv: float,
-    cash_mv: float,
-    results=None,
-) -> str:
-    """Show an illustrative $10k exchange only when one account can fund it.
-
-    The briefing is consolidated, but cash is not fungible across accounts.
-    Account-level source results are required before a purchase is illustrated.
-    """
-    if grand_total <= 0:
-        return "_Total unavailable._"
-    amount = 10_000.0
-    unit = amount / grand_total * 100
-    cluster_ok = cluster_mv / grand_total * 100 < active_policy().cluster_do_not_increase_pct
-
-    def source_from_account(account_results):
-        candidates = []
-        for result in account_results or []:
-            if result.get("error"):
-                continue
-            for holding in result.get("holdings") or []:
-                if is_cash_symbol(holding.get("symbol") or "") and (
-                    holding.get("market_value") or 0.0
-                ) >= amount:
-                    candidates.append((holding, result.get("label") or "account"))
-        # Prefer SGOV when it is available, then any eligible cash equivalent.
-        return next(
-            ((holding, label) for holding, label in candidates if holding["symbol"] == "SGOV"),
-            candidates[0] if candidates else None,
-        )
-
-    source = source_from_account(results)
-
-    if source is None:
-        return (
-            f"_No single account has a verified {fmt_money(amount)} cash-equivalent "
-            "source. The $10k purchase examples are unavailable: do not combine cash "
-            "across accounts or assume unsettled cash can fund a trade._"
-        )
-
-    source_holding, source_account = source
-    source_symbol = source_holding["symbol"]
-
-    def top5_weight_after(destination_symbol: str | None) -> float:
-        values = {h["symbol"]: h["market_value"] for h in holdings}
-        values[source_symbol] = values.get(source_symbol, 0.0) - amount
-        destination_key = destination_symbol or "__NEW_NON_AI_DIVERSIFIER__"
-        values[destination_key] = values.get(destination_key, 0.0) + amount
-        return top5_noncash_weight(values, grand_total)
-
-    current_top5_w = top5_noncash_weight(
-        {h["symbol"]: h["market_value"] for h in holdings}, grand_total
-    )
-
-    def row(label, d_direct, d_broad, d_cash, d_top5, note):
-        def fmt(x):
-            if abs(x) < 0.05:
-                return "0"
-            return f"{x:+.2f} pp"
-
-        return (
-            f"| {label} | {fmt(d_direct)} | {fmt(d_broad)} | "
-            f"{fmt(d_cash)} | {fmt(d_top5)} | {note} |"
-        )
-
-    rows = [
-        (
-            f"| Deploy {fmt_money(amount)} from {source_symbol} into | Δ direct | Δ broad | "
-            "Δ cash | Δ top-5 | Note |"
-        ),
-        "|---|---:|---:|---:|---:|---|",
-    ]
-    specs = list(active_policy().marginal_examples)
-    for label, sym, note in specs:
-        d_direct = unit if sym in active_policy().sleeves["direct_ai_semi"] else 0.0
-        d_broad = unit if sym in active_policy().sleeves["broad_ai_cycle"] else 0.0
-        d_top5 = top5_weight_after(sym) - current_top5_w
-        extra = note
-        if d_direct and not cluster_ok:
-            extra += f" — **do not add** while direct ≥ {active_policy().cluster_do_not_increase_pct:g}%"
-        rows.append(row(label, d_direct, d_broad, -unit, d_top5, extra))
-
-    overweight = next(
-        (
-            h
-            for h in combine_share_classes(holdings)
-            if not is_cash_symbol(h["symbol"])
-            and h["market_value"] / grand_total * 100 > active_policy().single_name_cap_pct
-        ),
-        None,
-    )
-    if overweight:
-        symbol = overweight["symbol"]
-        current_weight = overweight["market_value"] / grand_total * 100
-        cut_to_cap = min_cut_to_cap(overweight["market_value"], grand_total, active_policy().single_name_cap_pct)
-        direct_delta = -unit if symbol in active_policy().sleeves["direct_ai_semi"] else 0.0
-        broad_delta = -unit if symbol in active_policy().sleeves["broad_ai_cycle"] else 0.0
-        post_sale_values = {
-            h["symbol"]: h["market_value"] - (amount if h["symbol"] == symbol else 0.0)
-            for h in holdings
-        }
-        top5_delta = top5_noncash_weight(post_sale_values, grand_total) - current_top5_w
-        rows.extend(
-            [
-                "",
-                (
-                    f"Sell $10k **{symbol}** → cash: Δ direct {direct_delta:+.2f} pp, "
-                    f"Δ broad {broad_delta:+.2f}, Δ cash {unit:+.2f}, "
-                    f"Δ top-5 {top5_delta:+.2f}. {symbol} "
-                    f"{fmt_weight(current_weight)} → "
-                    f"{fmt_weight(current_weight - unit)}. "
-                    f"Minimum to restore {active_policy().single_name_cap_pct:g}% is "
-                    f"{fmt_money(cut_to_cap)}."
-                ),
-            ]
-        )
-    rows.append(
-        f"$10k = **{unit:.2f} pp** of liquid ({fmt_money(grand_total)}). "
-        "Top-5 is re-ranked after each exchange. "
-        f"Funding account: **{source_account}**."
-    )
-    return "\n".join(rows)
-
-
-PROMPT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "briefing_prompt.md"
-
-
-def render_prompt_template(**fields) -> str:
-    """Fill the briefing prompt wording (templates/briefing_prompt.md) with values.
-
-    Edit the Markdown file to change instructions; edit this module only when a
-    new computed value is needed. Placeholders use str.format syntax.
-    """
-    template = PROMPT_TEMPLATE_PATH.read_text(encoding="utf-8")
-    # Optional blocks render empty; collapse the blank lines they leave behind.
-    return re.sub(r"\n{3,}", "\n\n", template.format(**fields))
 
 
 def build_briefing(
@@ -1025,7 +699,6 @@ def build_briefing(
     live_build: bool = False,
 ) -> BriefingBuildResult:
     policy = active_policy()
-    context, context_status = load_portfolio_context()
     manual = load_manual_holdings()
     quote = None
     quote_error = None
@@ -1041,97 +714,16 @@ def build_briefing(
             quote = fetch_snps_quote()
         except Exception as exc:
             quote_error = exc
-    manual_supplement_block, manual_identity = format_manual_supplement(
-        manual, results, grand_total, as_of, quote=quote, quote_error=quote_error
-    )
-    as_of_str = as_of.strftime("%Y-%m-%d %H:%M")
-    direct_members = "+".join(policy.sleeves["direct_ai_semi"])
-    broad_members = "+".join(policy.sleeves["broad_ai_cycle"])
-    broad_sleeve_label = broad_ai_sleeve_label()
-    crypto_label = sleeve_member_text(policy.sleeves["crypto"])
-    payments_label = sleeve_member_text(policy.sleeves["payments"])
-    index_label = sleeve_member_text(policy.sleeves["broad_index"])
-    cluster_mv, cluster_w, _ = sleeve_stats(holdings, policy.sleeves["direct_ai_semi"], grand_total)
-    broad_mv, broad_w, _ = sleeve_stats(holdings, policy.sleeves["broad_ai_cycle"], grand_total)
-    crypto_mv, crypto_w, _ = sleeve_stats(holdings, policy.sleeves["crypto"], grand_total)
-    pay_mv, pay_w, _ = sleeve_stats(holdings, policy.sleeves["payments"], grand_total)
-    voo_mv, voo_w, _ = sleeve_stats(holdings, policy.sleeves["broad_index"], grand_total)
 
+    cluster_mv, cluster_w, _ = sleeve_stats(holdings, policy.sleeves["direct_ai_semi"], grand_total)
+    _broad_mv, broad_w, _ = sleeve_stats(holdings, policy.sleeves["broad_ai_cycle"], grand_total)
     cash_mv = sum(h["market_value"] for h in holdings if is_cash_symbol(h["symbol"]))
     cash_w = (cash_mv / grand_total * 100) if grand_total else 0.0
-    cash_components = ", ".join(
-        f"{h['symbol']} {fmt_money(h['market_value'])}"
-        for h in holdings
-        if is_cash_symbol(h["symbol"])
-    ) or "none"
-
     top5_w = top5_noncash_weight({h["symbol"]: h["market_value"] for h in holdings}, grand_total)
-
-    breaches = [
-        h
-        for h in combine_share_classes(holdings)
-        if h["weight"] > policy.single_name_cap_pct and not is_cash_symbol(h["symbol"])
-    ]
-
-    cash_by_account = {}
-    for result in results or []:
-        if result.get("error"):
-            continue
-        cash_by_account[result.get("label")] = sum(
-            holding.get("market_value") or 0.0
-            for holding in result.get("holdings") or []
-            if is_cash_symbol(holding.get("symbol") or "")
-        )
-
-    account_bits = []
-    for a in accounts:
-        if (a.get("total") or 0) < 1:
-            continue
-        label = a.get("label") or ""
-        name = label.split(" / ")[0].split(" (")[0]
-        tail = account_tail(label)
-        loc = a.get("tax_bucket") or "taxable"
-        loc_note = ""
-        if loc == "taxable" and "IRA" not in name.upper() and "ROTH" not in name.upper():
-            loc_note = " (taxable)"
-        elif loc == "traditional" and "IRA" not in name.upper():
-            loc_note = " (IRA)"
-        elif loc == "roth" and "ROTH" not in name.upper():
-            loc_note = " (Roth)"
-        shown = f"{name} {tail}" if tail and tail not in name else name
-        cash_note = ""
-        if label in cash_by_account:
-            cash_note = f"; cash equivalents ≈ {fmt_money(cash_by_account[label])}"
-        account_bits.append(f"  - {shown}{loc_note}: ≈ {fmt_money(a['total'])}{cash_note}")
-    account_lines = "\n".join(account_bits) if account_bits else "  - _No funded accounts._"
-
-    holdings_table = format_holdings_table(holdings, results, as_of)
-    option_symbols = sorted(
-        {
-            h["symbol"]
-            for r in results or []
-            if not r.get("error")
-            for h in r.get("holdings") or []
-            if h.get("security_type") == "OPTN"
-        }
-    )
-    options_note = (
-        "- **Options held** ("
-        + ", ".join(option_symbols)
-        + "): shown at market value only. Sleeve weights exclude them and their delta "
-        "exposure to the underlying is not computed; account for it before sizing a trade.\n"
-        if option_symbols
-        else ""
-    )
-    harvest_reviews = taxable_harvest_reviews(results, as_of)
-    observable_review_block = format_observable_reviews(harvest_reviews, breaches)
-
     if cluster_w >= policy.cluster_soft_cap_pct:
-        cluster_status = (
-            f"ABOVE {policy.cluster_soft_cap_pct:g}% ceiling — do not add; see Rule triggers"
-        )
+        cluster_status = f"above the {policy.cluster_soft_cap_pct:g}% ceiling"
     elif cluster_w >= policy.cluster_do_not_increase_pct:
-        cluster_status = f"at {policy.cluster_do_not_increase_pct:g}% do-not-increase — do not add"
+        cluster_status = f"at the {policy.cluster_do_not_increase_pct:g}% no-add level"
     else:
         cluster_status = "within ceiling"
 
@@ -1143,119 +735,73 @@ def build_briefing(
             "broad_w": broad_w,
             "cash_w": cash_w,
             "top5_w": top5_w,
-            "breaches": [h["symbol"] for h in breaches],
         },
         as_of,
     )
-    prior_snap, prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
-    daily_delta = format_daily_delta(today_snap, prior_snap, prior_label)
-    today_observation = observation_snapshot_dict(results, harvest_reviews, breaches, as_of)
-    prior_observation, prior_observation_label = load_prior_observation(as_of, BRIEFINGS_DIR)
-    observed_delta = format_observed_delta(
-        today_observation, prior_observation, prior_observation_label
-    )
+    prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
+    today_observation = observation_snapshot_dict(results, as_of)
+    prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
     technicals, technicals_problems = load_technicals(
         [h["symbol"] for h in holdings], as_of.date(), BRIEFINGS_DIR / "prices", fetch=live_build
     )
-    trim = review_trim_rules(
-        holdings,
-        results,
-        grand_total,
-        cluster_mv,
-        load_snapshot_history(BRIEFINGS_DIR, today_snap),
-        as_of,
-        technicals,
-        technicals_problems,
-    )
-    output_policy = briefing_output_policy(
-        holdings,
-        harvest_reviews,
-        breaches,
-        today_snap,
-        prior_snap,
-        today_observation,
+    history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
+    found = compute_alerts(
+        holdings, results, as_of, technicals, history, prior_snap, today_observation,
         prior_observation,
-        trim,
     )
-    if manual_identity["coverage"] == "manual" and "SNPS" not in output_policy.material_symbols:
-        output_policy = replace(
-            output_policy,
-            material_symbols=tuple(sorted((*output_policy.material_symbols, "SNPS"))),
-            focus_reasons=(*output_policy.focus_reasons, (
-                "SNPS", ("manual stock-plan holding outside API-covered accounts",)
-            )),
-        )
-    snapshot_coverage = _snapshot_coverage(as_of, prior_snap, prior_label)
-    constraint_math = format_constraint_math(holdings, grand_total, cluster_mv)
-    marginal_10k = format_marginal_10k(
-        holdings, grand_total, cluster_mv, broad_mv, cash_mv, results=results
+    first_seen = track_first_seen(
+        found, load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME), as_of.date()
     )
-    context_block = format_context_block(context)
-    if not context and CONTEXT_PATH.exists():
-        # The file exists but could not be used; say so rather than silently ignoring it.
-        context_block = f"{context_status}\n\n{context_block}"
-    focus_block = format_focus_block(output_policy)
-    focus_lots_block = format_focus_lots(results, output_policy.material_symbols, as_of)
+
     prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
-    research_window = (
-        f"since the last snapshot ({prior_date})" if prior_date else "from the last 30 days"
+    coverage_note = (
+        f"Compared with the packet from {prior_date}." if prior_date
+        else "First packet: nothing to compare with."
     )
-    marginal_block = f"\n**Marginal $10k from SGOV:**\n{marginal_10k}\n"
-    prompt = render_prompt_template(
-        output_mode=output_policy.mode,
-        research_window=research_window,
-        focus_block=focus_block,
-        focus_lots_block=focus_lots_block,
-        context_block=context_block,
-        marginal_block=marginal_block,
-        as_of_str=as_of_str,
+    totals_line = (
+        f"**Totals:** E*TRADE {fmt_money(grand_total)} · cash and equivalents "
+        f"{fmt_money(cash_mv)} ({fmt_weight(cash_w)}) · direct AI/semi {fmt_weight(cluster_w)} "
+        f"({cluster_status}) · broad AI-cycle {fmt_weight(broad_w)} · top-5 {fmt_weight(top5_w)}"
+    )
+    lot_symbols = sorted(found.symbols_needing_lots())
+    lots_table = format_focus_lots(results, lot_symbols, as_of) if lot_symbols else ""
+    stock_plan, _identity = format_manual_supplement(
+        manual, results, grand_total, as_of, quote=quote, quote_error=quote_error,
+        with_lots=any(alert.symbol == "SNPS" for alert in found.alerts),
+    )
+    packet = _render(
+        PACKET_TEMPLATE_PATH,
+        as_of_str=as_of.strftime("%Y-%m-%d %H:%M"),
         as_of_tz=as_of.tzname() or "ET",
-        snapshot_coverage=snapshot_coverage,
-        grand_total=fmt_money(grand_total),
-        top5_weight=fmt_weight(top5_w),
-        cash_value=fmt_money(cash_mv),
-        cash_weight=fmt_weight(cash_w),
-        cash_components=cash_components,
-        manual_supplement_block=manual_supplement_block,
-        daily_delta=daily_delta,
-        observed_delta=observed_delta,
-        observable_review_block=observable_review_block,
-        direct_members=direct_members,
-        direct_weight=fmt_weight(cluster_w),
-        direct_value=fmt_money(cluster_mv),
-        cluster_status=cluster_status,
-        broad_sleeve_label=broad_sleeve_label,
-        broad_weight=fmt_weight(broad_w),
-        broad_value=fmt_money(broad_mv),
-        crypto_label=crypto_label,
-        crypto_weight=fmt_weight(crypto_w),
-        crypto_value=fmt_money(crypto_mv),
-        payments_label=payments_label,
-        payments_weight=fmt_weight(pay_w),
-        payments_value=fmt_money(pay_mv),
-        index_label=index_label,
-        index_weight=fmt_weight(voo_w),
-        index_value=fmt_money(voo_mv),
-        options_note=options_note,
-        risk_signal_block=format_risk_signals(trim, holdings),
-        rule_trigger_block=format_rule_triggers(trim),
-        constraint_math=constraint_math,
-        account_lines=account_lines,
-        holdings_table=holdings_table,
-        single_name_cap=policy.single_name_cap_pct,
-        cluster_no_add=policy.cluster_do_not_increase_pct,
-        cluster_soft_cap=policy.cluster_soft_cap_pct,
-        risk_off_glide=policy.risk_off_glide_pct,
-        broad_members=broad_members,
+        coverage_note=coverage_note,
+        totals_line=totals_line,
+        act_today_section=_section("Act today", format_act_today(found, first_seen, results, as_of)),
+        ongoing_section=_section(
+            "Ongoing", format_ongoing(found, first_seen, as_of.date().isoformat())
+        ),
+        holdings_section=_section(
+            "Holdings", format_holdings_table(holdings, results, as_of, technicals)
+        ),
+        alert_lots_section=_section(
+            "Lots behind today's alerts",
+            ("Identify a lot by account and acquired date.\n\n" + lots_table) if lots_table else "",
+        ),
+        cash_section=_section("Cash to deploy", format_cash_by_account(results)),
+        watchlist_section="",
+        market_section=_section(
+            "Market", format_market(technicals, technicals_problems, history, as_of)
+        ),
+        stock_plan_section=_section("Stock plan (outside the API accounts)", stock_plan),
     )
     return BriefingBuildResult(
-        prompt=prompt.strip() + "\n",
+        packet=packet,
         weights_snapshot=today_snap,
         observation_snapshot=today_observation,
+        first_seen=first_seen,
     )
 
 
-def build_prompt(
+def build_packet(
     holdings: list[dict],
     accounts: list[dict],
     grand_total: float,
@@ -1263,48 +809,77 @@ def build_prompt(
     portfolio_block: str,
     results=None,
 ) -> str:
-    """Compatibility wrapper for callers that only need prompt text."""
+    """Packet text only, for callers that don't need the snapshots."""
     return build_briefing(
         holdings, accounts, grand_total, as_of, portfolio_block, results=results
-    ).prompt
+    ).packet
 
 
 def save_briefing_result(
     result: BriefingBuildResult, portfolio_block: str, as_of: datetime
 ) -> tuple[Path, Path]:
-    """Persist a fully built briefing. Snapshot writes happen last."""
+    """Persist a fully built packet. Snapshot and alert-state writes happen last."""
     save_portfolio_block(portfolio_block, as_of=as_of)
     OUT_DIR.mkdir(exist_ok=True)
     date_str = as_of.strftime("%Y-%m-%d")
-    dated = OUT_DIR / f"daily_briefing_prompt_{date_str}.md"
-    latest = OUT_DIR / "daily_briefing_prompt_latest.md"
-    atomic_write_text(dated, result.prompt)
-    atomic_write_text(latest, result.prompt)
+    dated = OUT_DIR / f"daily_packet_{date_str}.md"
+    latest = OUT_DIR / "daily_packet_latest.md"
+    atomic_write_text(dated, result.packet)
+    atomic_write_text(latest, result.packet)
     save_weights_snapshot(result.weights_snapshot, as_of, BRIEFINGS_DIR)
     save_observation_snapshot(result.observation_snapshot, as_of, BRIEFINGS_DIR)
+    save_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME, result.first_seen)
     return dated, latest
 
 
 def main(argv=None) -> int:
-    parser = ArgumentParser(description="Build a portfolio decision-support prompt.")
+    parser = ArgumentParser(description="Build the daily packet or the standing instructions.")
     parser.add_argument(
         "--allow-partial",
         action="store_true",
-        help="Generate an unsafe marked prompt when an account fails.",
+        help="Generate an unsafe marked packet when an account fails.",
     )
     parser.add_argument(
         "--policy",
         type=Path,
         help="Use this decision-policy JSON instead of portfolio_policy.json.",
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--instructions",
+        action="store_true",
+        help="Print the standing channel instructions. Makes no E*TRADE or Tiingo call.",
+    )
+    mode.add_argument(
+        "--full",
+        action="store_true",
+        help="Copy the standing instructions followed by the daily packet.",
+    )
     args = parser.parse_args(argv)
     if args.policy:
         set_active_policy(load_policy(args.policy))
+    if args.instructions:
+        return _run_instructions()
     try:
         return _run(args)
     except AuthExpiredError as exc:
         print(f"\n{exc}", file=sys.stderr)
         return 2
+
+
+def _run_instructions() -> int:
+    context, status = load_portfolio_context()
+    if not context and CONTEXT_PATH.exists():
+        print(status, file=sys.stderr)
+    text = render_instructions(context)
+    OUT_DIR.mkdir(exist_ok=True)
+    path = OUT_DIR / "channel_instructions.md"
+    atomic_write_text(path, text)
+    clipped = copy_to_clipboard(text)
+    print(f"Standing instructions written: {path}")
+    if clipped:
+        print("Clipboard:                     STANDING INSTRUCTIONS copied")
+    return 0
 
 
 def _run(args) -> int:
@@ -1319,17 +894,22 @@ def _run(args) -> int:
     )
     dated, latest = save_briefing_result(result, formatted, as_of)
 
-    clipped = copy_to_clipboard(result.prompt)
+    text = result.packet
+    if args.full:
+        context, _status = load_portfolio_context()
+        text = render_instructions(context) + FULL_SEPARATOR + result.packet
+    clipped = copy_to_clipboard(text)
 
     print()
     print("=" * 60)
-    print(f"Processed prompt written: {dated}")
+    print(f"Packet written:            {dated}")
     print(f"Also:                      {latest}")
     print(f"Total liquid:              ${grand_total:,.0f}")
     print(f"Positions:                 {npos}")
     if clipped:
         print(
-            "Clipboard:                 FULL PROMPT copied"
+            "Clipboard:                 INSTRUCTIONS + PACKET copied" if args.full
+            else "Clipboard:                 PACKET copied"
         )
     print("=" * 60)
     return 0

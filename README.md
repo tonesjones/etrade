@@ -1,10 +1,10 @@
 # E*TRADE daily portfolio briefing
 
-This project pulls your live E\*TRADE positions from every active account and builds a briefing prompt for a language model. The script copies the prompt to your clipboard and saves a dated copy. You paste the prompt into a model with web search, such as the Duet stocks channel, and read the reply there.
+This project pulls your live E\*TRADE positions from every active account and builds a short daily packet for a language model. The script does the arithmetic and decides what needs attention. You paste the packet into your private Duet stocks channel, where a model with web search researches only that and replies. You paste standing instructions into the channel once.
 
 The project is read-only. It never places, previews, or cancels orders. You place any trade yourself in E\*TRADE.
 
-Each holding in the prompt carries E\*TRADE's price paid, cost per share, total cost, unrealized P/L, and date acquired. Taxable lots are marked ST (held one year or less) or LT (held more than one year). IRA and Roth accounts show economic P/L, but the prompt does not treat their sales as capital-gains events. The prompt also computes two concentration weights: the direct AI and semiconductor sleeve, and the broader AI-cycle sleeve. Concentration risk therefore covers more than the six chip tickers.
+The packet carries E\*TRADE's cost and P/L data, and marks taxable lots ST (held one year or less) or LT (held more than one year). IRA and Roth accounts show P/L, but the packet doesn't treat their sales as capital-gains events. It also computes two concentration weights: the direct AI and semiconductor sleeve, and the broader AI-cycle sleeve.
 
 ## Set up once
 
@@ -31,32 +31,74 @@ Each holding in the prompt carries E\*TRADE's price paid, cost per share, total 
    ETRADE_DEV=false
    ```
 
-4. To turn on the stretched-winner reviews, add a free Tiingo key. Sign up at [tiingo.com](https://www.tiingo.com), copy the API token from your account page, and add it to `.env`:
+4. To turn on the stretched-winner alerts, add a free Tiingo key. Sign up at [tiingo.com](https://www.tiingo.com), copy the API token from your account page, and add it to `.env`:
 
    ```env
    TIINGO_API_KEY=...
    ```
 
-   Each live build fetches about 400 days of daily closes per held ticker, plus SPY, QQQ and SMH. It caches them for the day in `briefings/prices/`. From those closes it computes the 50- and 200-day averages, RSI, and the distance from the 52-week high. The key goes in a request header, never in the URL. Without a key, the build still runs. The prompt then shows a "Technicals missing" line, and no STRETCHED review fires.
+   Each live build fetches about 400 days of daily closes per held ticker, plus SPY, QQQ and SMH. It caches them for the day in `briefings/prices/`. From those closes it computes the 50- and 200-day averages, RSI, and the distance from the 52-week high. The key goes in a request header, never in the URL. Without a key, the build still runs. The packet then shows a "Technicals missing" line, and no stretched alert fires.
 
-5. Run `.\daily.cmd` as described in [Daily workflow](#daily-workflow). It prompts you to authorize the app when needed.
+5. Run `.\daily.cmd --instructions` and `.\daily.cmd` as described in [Daily workflow](#daily-workflow). It prompts you to authorize the app when needed.
 
 The scripts pull every active account by default. To pull one account only, set `ETRADE_ACCOUNT_ID_KEY` in `.env`.
 
 ## Daily workflow
 
-Run one command from PowerShell in the project folder, or double-click `daily.cmd` in File Explorer:
+Run these from PowerShell in the project folder, or double-click `daily.cmd` in File Explorer.
 
-```powershell
-.\daily.cmd
-```
+1. Once per channel, copy the standing instructions and paste them into the Duet stocks channel:
 
-The window takes you from login to a prompt on your clipboard:
+   ```powershell
+   .\daily.cmd --instructions
+   ```
 
-1. If today's E\*TRADE tokens are missing or expired, the script opens the E\*TRADE authorization page in your browser. Log in, authorize the app, and paste the verification code into the window.
-2. The script builds the prompt from your live positions and copies it to the clipboard.
-3. Paste the prompt into a model with web search, such as your Duet stocks channel, and read the reply.
-4. Place any trade yourself in E\*TRADE. The model's reply is a proposal, not an approved trade.
+   This step needs no E\*TRADE login and makes no network call. Run it again when `portfolio_policy.json` or your owner profile changes.
+
+2. Each day you want a briefing, build the packet and paste it into the channel:
+
+   ```powershell
+   .\daily.cmd
+   ```
+
+   If today's E\*TRADE tokens are missing or expired, the script opens the authorization page in your browser. Log in, authorize the app, and paste the verification code into the window. Then the script builds the packet from your live positions and copies it.
+
+3. Read the reply in Duet. Place any trade yourself in E\*TRADE. The reply is a proposal, not an approved trade.
+
+For a new channel, or if the model drifts from the instructions, run `.\daily.cmd --full`. It copies the instructions and the packet together.
+
+### What the packet contains
+
+The packet is data only. A section with nothing in it is left out, except Act today, Holdings, Cash to deploy, and Market.
+
+| Section | Content |
+|---------|---------|
+| Header | Date, a note on which earlier packet it compares with, and one totals line: E\*TRADE total, cash, direct AI/semi weight and status, broad AI-cycle weight, top-5 weight. |
+| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
+| Ongoing | Conditions you already know about: a single name above the soft limit, or the direct sleeve above its no-add level. |
+| Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, distance from the 200-day average, RSI, distance from the 52-week high. |
+| Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
+| Cash to deploy | `CASH` and cash equivalents in each funded account. |
+| Market | SPY, QQQ, and SMH technicals, and the portfolio drawdown from its tracked peak. |
+| Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
+
+Alert kinds:
+
+| Kind | Fires when |
+|------|-----------|
+| `loss_lt_soon` | A taxable loss lot at or below `harvest_loss_dollars` turns long-term within `lt_soon_days`. |
+| `year_end_harvest` | In December, an account's loss lots in one name sum to `harvest_loss_dollars` or less. Lots already in a `loss_lt_soon` alert are left out. |
+| `gain_lt_soon` | A taxable gain lot of at least `lt_gain_flag_dollars` turns long-term within `lt_soon_days`. The alert says when to sell and the estimated tax saving. |
+| `hard_cap` | A company, with its share classes added together, is at or above `trim_rules.single_name_hard_cap_pct`. Cash and the `broad_index` sleeve are exempt. |
+| `sleeve_ceiling` | The direct AI/semi sleeve is at or above `cluster_soft_cap_pct`. |
+| `stretched` | A holding has an unrealized gain, fresh technicals, and a stretch hit from `trim_rules.stretch`. |
+| `big_move` | A holding moved `big_move_pct` or more since the prior snapshot. |
+| `drawdown` | The portfolio is down from its tracked peak past a step in `drawdown_steps_pct`. Only the deepest crossed step shows. |
+| `position_change` | A quantity or lot changed since the prior snapshot. The data can't tell a trade from a transfer or a split. |
+
+Positions and names under `analyze_market_value_floor` don't raise `stretched`, `big_move`, or `position_change` alerts.
+
+`briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. A key that no longer applies is dropped.
 
 ### Authorize again after token expiry
 
@@ -69,7 +111,7 @@ E\*TRADE access tokens expire at midnight US Eastern. If E\*TRADE rejects tokens
 .\daily.cmd
 ```
 
-If authorization or the build fails, the launcher stops. A failed run leaves the clipboard unchanged, so don't send its existing contents as a new briefing.
+If authorization or the build fails, the launcher stops. A failed run leaves the clipboard unchanged, so don't send its existing contents as a new packet.
 
 ### Troubleshooting
 
@@ -85,68 +127,45 @@ The default branch is `master`.
 git pull origin master
 ```
 
-After you pull, rebuild the prompt before you send it, so it carries the current wording.
+After you pull, run `.\daily.cmd --instructions` and paste the result into the channel, so it carries the current wording.
 
 ## What each command writes
 
 | Command | Output |
 |---------|--------|
-| `daily.cmd` | Saves refreshed tokens to `.env` when needed, then writes the same outputs as `build_briefing_prompt.py`. |
-| `build_briefing_prompt.py` | Prompt to the clipboard and `prompts/`. Writes `briefings/weights_*.json` (portfolio delta) and `briefings/observations_*.json` (account, quantity, and lot reconciliation). |
+| `daily.cmd --instructions` | Runs `build_briefing_prompt.py --instructions`. Writes `prompts/channel_instructions.md` and copies it. |
+| `daily.cmd` | Saves refreshed tokens to `.env` when needed, then runs `build_briefing_prompt.py` and copies the packet. |
+| `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. |
+| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json`. |
 | `get_portfolio.py` | Full per-account dump with cost, P/L, and ST or LT status, to the clipboard and `briefings/portfolio_YYYY-MM-DD.txt`. For diagnostics. Don't paste it into the model. |
 
-## What the prompt asks the model to do
-
-The prompt asks for decision support, not a holdings summary. It assumes a model with web search. The model has no trading authority, and its output is a proposal. The model must:
-
-- Research first. For each focus name, find dated news since the last snapshot. Check the market backdrop, and scan the monitor-only names for material events. "No material news" counts as a finding.
-- Work from one focus list. Each focus name carries its reason: a limit breach, a taxable loss to review, a weight or position change, or size and loss on a decision day. The list holds at most `max_focus_names` names, ranked by reason and then by value. Names past the cap and other sized holdings are monitor-only.
-- Give each focus name a fundamental view and, separately, one portfolio action: `KEEP`, `REDUCE`, `REPLACE`, `DEPLOY`, or `NO ACTION`. `NO ACTION` requires a named missing fact that would change the decision.
-- Treat a soft concentration breach as "review and don't add", not as an automatic sale. Any cut for a limit starts from the computed smallest dollar cut.
-- Name the account and the exact taxable lot for every sale, and respect wash-sale rules on taxable losses.
-- Cite the source and date of every company-specific fact. Replace vague time horizons with observable triggers.
-
-The prompt leaves out empty sections, such as research notes when you have none, or the $10k example table on routine days. Each lot appears once, in a single table that covers taxable, IRA, and Roth accounts.
-
-The prompt includes two deltas against the previous pull:
-
-- The portfolio delta shows weight moves of 0.5 percentage points or more, sleeve weights, and breaches of the 15% single-name cap.
-- The account delta compares per-account quantities and lot identity. It reports a position that appeared or disappeared, a quantity that rose or fell, a lot that changed, or no change.
-
-The account delta shows that holdings changed. It doesn't prove a buy or a sale, because transfers, splits, and other corporate actions also change positions. It also doesn't show why a holding changed.
-
-A position worth less than `analyze_market_value_floor` on both days doesn't count as a change, so it can't turn a routine day into a decision day. The account delta still lists it.
-
-The deltas compare against the most recent earlier calendar day, not an earlier run on the same day. They need a previous `briefings/weights_*.json` or dated prompt.
+The packet compares against the most recent earlier calendar day, not an earlier run on the same day. It needs a previous `briefings/weights_*.json`, or a dated `daily_briefing_prompt_*.md` from an older version. Without either, the header says "First packet".
 
 ## Change the decision policy
 
-The briefing math and most of the prompt's instructions read `portfolio_policy.json`. When a cap, sleeve, or threshold changes, edit that file, not the Python. `--policy path.json` makes `build_briefing_prompt.py` or `get_portfolio.py` load a different policy file. `schema_version` must stay `1`. The loader stops if a required sleeve is missing.
+The alert math and the limits in the instructions read `portfolio_policy.json`. When a cap, sleeve, or threshold changes, edit that file, not the Python. `--policy path.json` makes `build_briefing_prompt.py` or `get_portfolio.py` load a different policy file. `schema_version` must stay `1`. The loader stops if a required sleeve is missing.
 
-`share_classes` maps a second share class to the company's main ticker, for example `"GOOG": "GOOGL"`. The single-name limits add the classes together, and the prompt tells the model to treat the classes as possibly substantially identical for wash sales. List each class in the sleeves separately.
-
-| Key | Effect |
-|-----|--------|
-`share_classes` maps a second share class to the company's main ticker, for example `"GOOG": "GOOGL"`. The single-name limits add the classes together, and the prompt tells the model to treat the classes as possibly substantially identical for wash sales. List each class in the sleeves separately.
+`share_classes` maps a second share class to the company's main ticker, for example `"GOOG": "GOOGL"`. The single-name limits add the classes together, and the instructions tell the model to treat the classes as possibly substantially identical for wash sales. List each class in the sleeves separately.
 
 | Key | Effect |
 |-----|--------|
-| `single_name_cap_pct` | Soft maximum weight for one liquid name. A breach gets a minimum-dollar cut. |
-| `cluster_do_not_increase_pct` | Direct AI and semiconductor sleeve: no buys at or above this weight. |
-| `cluster_soft_cap_pct` | Direct AI and semiconductor sleeve soft ceiling. Holding above it is allowed only when a cut would realize a costly short-term gain. |
-| `analyze_weight_floor_pct` | Names at or above this weight must appear in the position table. |
-| `analyze_market_value_floor` | Minimum market value before a harvest or material-loss name must appear in the table. |
-| `material_loss_dollars`, `material_loss_pct` | A sized name past either loss threshold stays in the table, even under the weight floor. |
-| `max_focus_names` | Optional. Most names the prompt asks the model to analyze in full. Defaults to 8. The manual `SNPS` entry is added on top. |
-| `harvest_loss_dollars` | Taxable unrealized-loss flag. Use a negative number. |
-| `risk_off_glide_pct` | Direct-sleeve weight to work toward in Risk-Off, using tax-aware lots. |
-| `st_gain_flag_dollars`, `lt_gain_flag_dollars` | Taxable short-term and long-term unrealized-gain flags in the tax section. |
-| `cash_symbols` | Cash equivalents for portfolio classification and weights. Names containing `GOVERNMENT` also count. Trade funding uses actual `CASH` or a named same-account sale. |
-| `sleeves` | Sleeve membership. The direct AI and semiconductor sleeve is a subset of the broad AI-cycle sleeve. A membership change updates both the math and the prompt labels. |
+| `single_name_cap_pct` | Soft maximum weight for one company. A breach is an ongoing line, not an alert. |
+| `trim_rules.single_name_hard_cap_pct` | A company at or above this weight raises a `hard_cap` alert. |
+| `cluster_do_not_increase_pct` | Direct AI and semiconductor sleeve: no buys at or above this weight. Shown as an ongoing line. |
+| `cluster_soft_cap_pct` | Direct AI and semiconductor sleeve ceiling. At or above it raises a `sleeve_ceiling` alert. |
+| `analyze_market_value_floor` | Minimum market value for `stretched`, `big_move`, and `position_change` alerts. |
+| `harvest_loss_dollars` | Unrealized loss that counts for `loss_lt_soon` and `year_end_harvest`. Use a negative number. |
+| `lt_soon_days` | Days before a lot turns long-term that the lot alerts start. Default 14. |
+| `big_move_pct` | Price move since the prior snapshot that raises `big_move`. Default 7. |
+| `drawdown_steps_pct` | Drawdown steps from the tracked peak. Default `[10, 20, 30]`. |
+| `risk_off_glide_pct` | Direct-sleeve weight the instructions tell the model to work toward in Risk-Off. |
+| `st_gain_flag_dollars`, `lt_gain_flag_dollars` | Taxable short-term and long-term gain flags. `lt_gain_flag_dollars` also sets the `gain_lt_soon` size. |
+| `trim_rules.stretch`, `trim_rules.tax_rates` | Stretch thresholds (RSI, distance above the 50- and 200-day averages) and the estimated tax rates. The rates are estimates, not verified tax figures. |
+| `cash_symbols` | Cash equivalents for classification and weights. Names containing `GOVERNMENT` also count. |
+| `sleeves` | Sleeve membership. The direct AI and semiconductor sleeve is a subset of the broad AI-cycle sleeve. |
 | `aliases` | Optional display names, for example `CRWV` shown as CoreWeave. |
-| `marginal_examples` | Rows in the $10k example table. Set `symbol` to `null` for a generic diversifier. |
 
-To change the prompt's wording, edit `templates/briefing_prompt.md`. `build_briefing_prompt.py` fills each `{placeholder}` with a computed value.
+To change the wording, edit `templates/channel_instructions.md` (the standing instructions) or `templates/daily_packet.md` (the packet layout). `build_briefing_prompt.py` fills each `{placeholder}` with a computed value. Then run `.\daily.cmd --instructions` again and paste the result into the channel.
 
 After either change, run the tests:
 
@@ -154,27 +173,27 @@ After either change, run the tests:
 python -m unittest discover -s tests -v
 ```
 
-## Keep research between days
+## Keep your profile and research between days
 
-To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional:
+To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional, and they go into the standing instructions, not the daily packet:
 
-- `owner_profile` holds your horizon, cash reserve, withdrawals, tax facts, and hard limits.
-- `research` holds one dated record per held name or recurring candidate: the valuation or entry condition, the decision trigger, metrics, and primary sources.
+- `owner_profile` holds your horizon, cash reserve, withdrawals, tax facts, and hard limits. Its `preferences` list renders as a Preferences bullet with one sub-bullet per item. Use it for standing rules, such as how much a single name may exceed the soft limit.
+- `research` holds one dated record per held name or recurring candidate.
 
-The prompt reports a blank owner profile as "not supplied", and the model flags a missing field only where it would change a trade. Without research notes, the model researches each focus name itself. Update the notes after earnings or a material event.
+A blank owner profile reads as "not supplied". Run `.\daily.cmd --instructions` after you edit the file.
 
 ## Include stock-plan shares that the API doesn't return
 
-The E\*TRADE API doesn't return the Synopsys stock-plan account. Record those lots in `docs/manual-stock-plan-holdings.md`. Git ignores the file. The build reads its `SNPS` rows and adds a separate supplement to the prompt:
+The E\*TRADE API doesn't return the Synopsys stock-plan account. Record those lots in `docs/manual-stock-plan-holdings.md`. Git ignores the file. The build reads its `SNPS` rows and adds a short supplement to the packet:
 
 - On a live build, the script fetches a read-only `SNPS` quote and shows the combined total and combined `SNPS` weight next to the API-only totals.
-- If the quote fails, the prompt marks combined exposure as incomplete.
+- If the quote fails, the packet says "quote failed: combined exposure incomplete".
 - If an API account reports the same `SNPS` lots, the build doesn't add them again.
-- `SNPS` is always a focus name. The manual shares never count as cash for trade funding, and their basis is an estimate, not tax basis.
+- The supplement shows the share count, value, combined total, and combined weight. The lot table appears only when SNPS has an alert. The manual shares never count as cash for trade funding, and their basis is an estimate, not tax basis.
 
 ## Data completeness
 
-The scripts fetch every page of positions and the account balance. The weight denominator is total account value, including residual cash. Each account must reconcile before the scripts build a prompt:
+The scripts fetch every page of positions and the account balance. The weight denominator is total account value, including residual cash. Each account must reconcile before the scripts build a packet:
 
 - Positions plus cash match the reported account value, within five basis points to allow for mark timing.
 - Each holding's tax lots add up to its share quantity.
@@ -197,7 +216,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 - Never run `git add -f` on an ignored file. Commit only `.env.example`, with placeholders.
 - Never hard-code API keys.
 - Keep the GitHub repository private.
-- Share the prompt only with a model service you trust to receive your portfolio data. Keep generated files out of public gists and other unintended destinations.
+- Share the packet and instructions only with a model service you trust to receive your portfolio data. Keep generated files out of public gists and other unintended destinations.
 - `etrade_auth.py` saves tokens to `.env` without printing them. Pass `--no-write-env` with `--print-tokens` only when you need to handle tokens by hand.
 - The OAuth tokens could authorize E\*TRADE's trading APIs. This code never calls an order endpoint. It uses OAuth login and read-only account, position, tax-lot, balance, and quote requests.
 
@@ -205,15 +224,19 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 
 | File | Purpose |
 |------|---------|
-| `daily.cmd` | Daily launcher. Authorizes when needed, builds the live prompt, and copies it. |
+| `daily.cmd` | Launcher. Authorizes when needed, builds the packet, and copies it. `--instructions` and `--full` pick other outputs. |
 | `daily_briefing.py` | Runs authorization and the live build for `daily.cmd`. |
-| `build_briefing_prompt.py` | Builds the prompt from live E\*TRADE data. |
+| `build_briefing_prompt.py` | Builds the packet from live E\*TRADE data, or renders the standing instructions. |
+| `alerts.py` | Computes alerts and ongoing conditions, and tracks first-seen dates. |
+| `trim_rules.py` | Snapshot-history signals, stretch checks, and the lowest-tax sell order. |
+| `market_data.py` | End-of-day prices from Tiingo and the technicals. |
 | `get_portfolio.py` | Portfolio dump with cost, P/L, and ST or LT status. |
 | `etrade_auth.py` | OAuth login and atomic `.env` token update. |
-| `templates/briefing_prompt.md` | Prompt wording, with `{placeholders}`. |
-| `briefing_snapshots.py` | Daily weight and observation snapshots, and the two deltas. |
+| `templates/channel_instructions.md` | Standing instructions wording, with `{placeholders}`. |
+| `templates/daily_packet.md` | Packet layout, with `{placeholders}`. |
+| `briefing_snapshots.py` | Daily weight and observation snapshots, and the position-change comparison. |
 | `briefing_formatting.py` | Shared money and weight formatting. |
-| `portfolio_policy.json` | Limits, sleeves, harvest thresholds, and $10k examples. |
+| `portfolio_policy.json` | Limits, sleeves, and alert thresholds. |
 | `portfolio_policy.py` | Loads and validates `portfolio_policy.json`. |
 | `portfolio_context.example.json` | Template for owner constraints and dated research. |
 | `.env.example` | Secrets template. |

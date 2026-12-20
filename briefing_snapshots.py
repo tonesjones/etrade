@@ -2,10 +2,10 @@
 
 Two independent records are kept per ET calendar day under ``briefings/``:
 
-* ``weights_*.json`` — portfolio weights, sleeves and breaches, used for the
-  daily *portfolio* delta.
+* ``weights_*.json`` — portfolio weights, prices and sleeves, used for the
+  price-move and drawdown alerts.
 * ``observations_*.json`` — per-account quantities and lot identity, used for
-  the *observed account* delta.
+  the position-change alerts.
 
 Directories are passed in by the caller so this module has no hidden paths.
 """
@@ -18,7 +18,6 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-from briefing_formatting import fmt_weight
 from get_portfolio import account_tail, atomic_write_text, is_cash_symbol
 from portfolio_policy import active_policy
 
@@ -53,23 +52,6 @@ def _sized_snapshot_symbols(today: dict, prior: dict, rows_key: str) -> set[str]
     return symbols
 
 
-def _changed_weight_symbols(today_snap: dict, prior_snap: dict | None) -> set[str]:
-    if not prior_snap:
-        return set()
-    previous = {row["symbol"]: row for row in prior_snap.get("holdings") or []}
-    current = {row["symbol"]: row for row in today_snap.get("holdings") or []}
-    changed = set()
-    for symbol in _sized_snapshot_symbols(today_snap, prior_snap, "holdings"):
-        old = previous.get(symbol)
-        new = current.get(symbol)
-        if old is None or new is None:
-            changed.add(symbol)
-            continue
-        if abs((new.get("weight") or 0.0) - (old.get("weight") or 0.0)) >= 0.5:
-            changed.add(symbol)
-    return changed
-
-
 def _changed_observation_symbols(today: dict, prior: dict | None) -> set[str]:
     if not prior:
         return set()
@@ -91,15 +73,6 @@ def _changed_observation_symbols(today: dict, prior: dict | None) -> set[str]:
         tolerance = max(1e-6, abs(old_qty) * 1e-8)
         if abs(new_qty - old_qty) > tolerance or _lot_identity(old) != _lot_identity(new):
             changed.add(symbol)
-    previous_reviews = {
-        (row.get("kind"), row.get("symbol"), row.get("account"))
-        for row in prior.get("reviews") or []
-    }
-    current_reviews = {
-        (row.get("kind"), row.get("symbol"), row.get("account"))
-        for row in today.get("reviews") or []
-    }
-    changed.update(row[1] for row in previous_reviews ^ current_reviews if row[1])
     return changed & _sized_snapshot_symbols(today, prior, "positions")
 
 
@@ -153,13 +126,8 @@ def _snapshot_date(value) -> str | None:
     return None
 
 
-def observation_snapshot_dict(
-    results,
-    harvest_reviews: list[dict],
-    breaches: list[dict],
-    as_of: datetime,
-) -> dict:
-    """Build per-account position state for next-run execution reconciliation."""
+def observation_snapshot_dict(results, as_of: datetime) -> dict:
+    """Build per-account position state for the next run's position-change check."""
     positions = []
     for result in results or []:
         if result.get("error"):
@@ -204,29 +172,11 @@ def observation_snapshot_dict(
                 }
             )
     positions.sort(key=lambda row: (row["account_ref"], row["symbol"]))
-    reviews = [
-        {
-            "kind": "OPEN_TLH_REVIEW",
-            "symbol": row["symbol"],
-            "account": row["account"],
-        }
-        for row in harvest_reviews
-    ]
-    reviews.extend(
-        {
-            "kind": "CONCENTRATION_REVIEW",
-            "symbol": holding["symbol"],
-            "account": "consolidated",
-        }
-        for holding in breaches
-    )
-    reviews.sort(key=lambda row: (row["kind"], row["symbol"], row["account"]))
     return {
         "schema_version": 1,
         "as_of": as_of.isoformat(),
         "date": as_of.strftime("%Y-%m-%d"),
         "positions": positions,
-        "reviews": reviews,
     }
 
 
@@ -268,16 +218,16 @@ def load_prior_observation(
     return None, ""
 
 
-def format_observed_delta(today: dict, prior: dict | None, prior_label: str) -> str:
-    """Describe observable position changes without inferring user intent."""
-    if not prior:
-        return (
-            "- No prior observation snapshot yet. Quantity/lot account-change "
-            "reconciliation begins on the next run."
-        )
+def observed_changes(today: dict, prior: dict | None) -> list[dict]:
+    """Position changes between two observation snapshots, without inferring intent.
 
-    label = prior.get("date") or prior.get("as_of") or prior_label
-    lines = [f"Compared with **{label}** (`{prior_label}`):"]
+    Each row has ``account``, ``symbol``, ``change`` and ``detail``. A change is
+    never proof of a trade: transfers, splits and other corporate actions also
+    change positions. Positions under the market-value floor on both days are skipped.
+    """
+    if not prior:
+        return []
+    sized = _changed_observation_symbols(today, prior)
     previous = {_position_key(row): row for row in prior.get("positions") or []}
     current = {_position_key(row): row for row in today.get("positions") or []}
     events = []
@@ -285,68 +235,29 @@ def format_observed_delta(today: dict, prior: dict | None, prior_label: str) -> 
         old = previous.get(key)
         new = current.get(key)
         row = new or old or {}
-        symbol = row.get("symbol") or "?"
+        symbol = row.get("symbol") or ""
+        if not symbol or is_cash_symbol(symbol) or symbol not in sized:
+            continue
         account = row.get("account") or "account"
-        if is_cash_symbol(symbol):
-            continue
-        if old is None:
-            events.append(
-                f"- **POSITION_APPEARED:** {symbol} / {account}, "
-                f"qty {float(new.get('quantity') or 0.0):,.4g}. Possible buy, "
-                "transfer, or corporate action; execution is not confirmed."
-            )
-            continue
-        if new is None:
-            events.append(
-                f"- **POSITION_DISAPPEARED:** {symbol} / {account}, prior qty "
-                f"{float(old.get('quantity') or 0.0):,.4g}. Possible full sale, "
-                "transfer, or corporate action; execution is not confirmed."
-            )
-            continue
-        old_qty = float(old.get("quantity") or 0.0)
-        new_qty = float(new.get("quantity") or 0.0)
+        old_qty = float((old or {}).get("quantity") or 0.0)
+        new_qty = float((new or {}).get("quantity") or 0.0)
         tolerance = max(1e-6, abs(old_qty) * 1e-8)
-        if new_qty > old_qty + tolerance:
-            events.append(
-                f"- **QUANTITY_INCREASE:** {symbol} / {account}, "
-                f"qty {old_qty:,.4g} → {new_qty:,.4g}. Possible buy, transfer, "
-                "or corporate action; execution is not confirmed."
-            )
+        if old is None:
+            change, detail = "POSITION_APPEARED", f"new position, qty {new_qty:,.4g}"
+        elif new is None:
+            change, detail = "POSITION_DISAPPEARED", f"position gone, prior qty {old_qty:,.4g}"
+        elif new_qty > old_qty + tolerance:
+            change, detail = "QUANTITY_INCREASE", f"qty {old_qty:,.4g} to {new_qty:,.4g}"
         elif new_qty < old_qty - tolerance:
-            events.append(
-                f"- **QUANTITY_DECREASE:** {symbol} / {account}, "
-                f"qty {old_qty:,.4g} → {new_qty:,.4g}. Possible sale, transfer, "
-                "or corporate action; execution is not confirmed."
-            )
+            change, detail = "QUANTITY_DECREASE", f"qty {old_qty:,.4g} to {new_qty:,.4g}"
         elif _lot_identity(old) != _lot_identity(new):
-            events.append(
-                f"- **LOT_IDENTITY_CHANGE:** {symbol} / {account} with unchanged "
-                "net quantity. Treat as review-required, not a confirmed trade."
-            )
-    if events:
-        lines.extend(events)
-    else:
-        lines.append(
-            "- No quantity or lot-identity change detected. This means **NO "
-            "EXECUTION DETECTED**; it does not establish approval, rejection, or intent."
+            change, detail = "LOT_IDENTITY_CHANGE", "lots changed, same total quantity"
+        else:
+            continue
+        events.append(
+            {"account": account, "symbol": symbol, "change": change, "detail": detail}
         )
-
-    prior_reviews = {
-        (row.get("kind"), row.get("symbol"), row.get("account"))
-        for row in prior.get("reviews") or []
-    }
-    today_reviews = {
-        (row.get("kind"), row.get("symbol"), row.get("account"))
-        for row in today.get("reviews") or []
-    }
-    for kind, symbol, account in sorted(today_reviews - prior_reviews):
-        lines.append(f"- **Review opened:** {symbol} / {account} — {kind}.")
-    for kind, symbol, account in sorted(prior_reviews - today_reviews):
-        lines.append(
-            f"- **Review cleared by observable data:** {symbol} / {account} — "
-            f"{kind}. Do not infer why."
-        )
-    return "\n".join(lines)
+    return events
 
 
 _HOLDING_LINE_RE = re.compile(
@@ -443,86 +354,3 @@ def load_prior_snapshot(
             parsed["as_of"] = parsed["date"]
             return parsed, path.name
     return None, ""
-
-
-def format_daily_delta(today_snap: dict, prior: dict | None, prior_label: str) -> str:
-    if not prior:
-        return (
-            "_No prior snapshot yet. Tomorrow’s run will show weight/limit "
-            "deltas. Unchanged analysis should not be repeated._"
-        )
-    label = prior.get("date") or prior.get("as_of") or prior_label
-    lines = [f"Compared with **{label}** (`{prior_label}`). Only material moves:"]
-
-    prior_h = {h["symbol"]: h for h in prior.get("holdings") or []}
-    today_h = {h["symbol"]: h for h in today_snap.get("holdings") or []}
-    material = []
-    for sym in sorted(_sized_snapshot_symbols(today_snap, prior, "holdings")):
-        pw = (prior_h.get(sym) or {}).get("weight")
-        tw = (today_h.get(sym) or {}).get("weight")
-        if pw is None:
-            material.append(f"- **{sym}** new today at {fmt_weight(tw)}")
-        elif tw is None:
-            material.append(f"- **{sym}** exited (was {fmt_weight(pw)})")
-        elif abs(tw - pw) >= 0.5:
-            sign = "+" if tw > pw else ""
-            material.append(
-                f"- **{sym}** {fmt_weight(pw)} → {fmt_weight(tw)} ({sign}{tw - pw:.1f} pp)"
-            )
-    if material:
-        lines.extend(material)
-    else:
-        lines.append("- No single-name weight change ≥ 0.5 pp.")
-
-    def _metric(key, title):
-        a, b = prior.get(key), today_snap.get(key)
-        if a is None or b is None:
-            return None
-        if abs(b - a) < 0.15:
-            return None
-        sign = "+" if b > a else ""
-        return f"- {title}: {a:.1f}% → {b:.1f}% ({sign}{b - a:.1f} pp)"
-
-    for key, title in (
-        ("cluster_w", "Direct AI/semi"),
-        ("broad_w", "Broad AI-cycle liquid"),
-        ("cash_w", "Cash"),
-        ("top5_w", "Top-5"),
-    ):
-        row = _metric(key, title)
-        if row:
-            lines.append(row)
-
-    prior_br = set(prior.get("breaches") or [])
-    today_br = set(today_snap.get("breaches") or [])
-    cap = active_policy().single_name_cap_pct
-    if today_br - prior_br:
-        lines.append(f"- **New {cap:g}% breach:** " + ", ".join(sorted(today_br - prior_br)))
-    if prior_br - today_br:
-        lines.append(f"- **{cap:g}% breach cleared:** " + ", ".join(sorted(prior_br - today_br)))
-    if today_br and today_br == prior_br:
-        lines.append(f"- {cap:g}% breach **unchanged:** " + ", ".join(sorted(today_br)))
-    lines.append(
-        "Classify these moves as market, sector, or company-specific. "
-        "Do not repeat unchanged analysis."
-    )
-    return "\n".join(lines)
-
-
-def _snapshot_coverage(as_of: datetime, prior: dict | None, prior_label: str) -> str:
-    if not prior:
-        return "No earlier snapshot is available."
-    raw_date = prior.get("date") or prior.get("as_of")
-    if not raw_date:
-        return f"Previous snapshot: {prior_label}."
-    try:
-        prior_date = datetime.fromisoformat(str(raw_date)).date()
-    except ValueError:
-        return f"Previous snapshot: {raw_date} ({prior_label})."
-    gap = (as_of.date() - prior_date).days
-    if gap > 1:
-        return (
-            f"Previous snapshot: {prior_date.isoformat()} ({gap} calendar days earlier). "
-            "No snapshots were recorded for the intervening dates; changes are cumulative."
-        )
-    return f"Previous snapshot: {prior_date.isoformat()} ({prior_label})."

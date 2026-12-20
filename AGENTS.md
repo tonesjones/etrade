@@ -6,7 +6,7 @@ Include this manual supplement in combined exposure calculations when relevant. 
 
 ## Daily workflow and verification
 
-Follow the README's Daily workflow. `.\daily.cmd` authorizes when needed, builds the refreshed prompt, and copies it to the clipboard. The owner pastes it into a model with web search, such as the Duet stocks channel. This command can authorize API access and fetch live data, so it is not a routine code-verification command.
+Follow the README's Daily workflow. `.\daily.cmd` authorizes when needed, builds the daily packet, and copies it to the clipboard. `.\daily.cmd --instructions` copies the standing instructions without any login or network call. `.\daily.cmd --full` copies both. The owner pastes them into the Duet stocks channel. This command can authorize API access and fetch live data, so it is not a routine code-verification command.
 
 The model's reply is a proposal. The owner places any trade manually in E*TRADE. Keep credentials and private portfolio output out of commits.
 
