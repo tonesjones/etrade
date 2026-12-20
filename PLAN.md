@@ -103,18 +103,18 @@ Done when:
 - 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Items 0 and 4 are open.
 - 2026-12-19: Item 3 built on `feat/duet-packet-3-watchlist`. `watchlist.py`, the `watchlist` list in `portfolio_context.json`, the `buy_zone` policy key, and the packet section are in, with first-seen dates under `buy_zone:<TICKER>` in `alert_state.json`.
 - 2026-12-19: Item 4's skill is in PR #16, which is independent of the stack. Its live refresh is still to do.
-- Open PRs: #13 (item 1), stacked #14 (item 2) and stacked #15 (item 3). Squash-merge them in that order, each without `--delete-branch`. Then retarget the next PR to `master` and run `git rebase --onto origin/master <old-base> <branch>`.
+- 2026-12-19: Merged #13, #14 and #15 into `master`. The first live check passed: the reply opened with a bottom line, answered all 11 NEW alerts, and put quiet holdings on one line. It ran about 400 words, which is fine for a first run where every alert is NEW. Duet kept the channel's earlier conversation in context.
+- 2026-12-19: README leads with the daily steps, and `CHANGELOG.md` records the pivot.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
 
 ## Next
 
 - Owner: add `TIINGO_API_KEY` to `.env` (item 0). Without it, the stretched-winner alerts, the market lines and the buy zones stay empty.
 - Owner: add a `watchlist` to `portfolio_context.json`.
-- Owner: run the first live check below, then merge the stack.
-- With the owner logged in to E*TRADE in Chrome: run `refresh-stock-plan` once and record the menu path in its Gotchas.
+- Owner: on the next day, paste a plain `.\daily.cmd` packet and check that Duet still follows the instructions.
+- With the owner logged in to E*TRADE in Chrome: run `refresh-stock-plan` (PR #16) once, record the menu path in its Gotchas, then merge #16.
 
 ## Open decisions
 
-- Whether Duet keeps the standing instructions between messages. If it doesn't, make `--full` the default. Settle this on the first live check.
-- The first live check (the owner runs it, not Claude): `.\daily.cmd --instructions`, paste into the channel, then `.\daily.cmd` and paste the packet. It passes when the reply starts with a bottom line, skips quiet names, stays under about 300 words on a routine day, and answers every NEW alert.
+- Whether Duet keeps the standing instructions across days. If a plain packet loses the reply format, make `--full` the default.
 - The tax rates in the policy file are fixed estimates, not verified tax figures.
