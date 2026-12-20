@@ -11,6 +11,10 @@
     "hard_position_limit": "UNKNOWN",
     "wash_sale_scope": "Spouse accounts holding the same securities? Dividend reinvestment on or off? Anything else to check before a loss sale."
   },
+  "watchlist": [
+    {"ticker": "AAAA", "note": "Placeholder. Replace with a name you want to watch."},
+    "BBBB"
+  ],
   "research": {
     "EXAMPLE": {
       "reviewed_at": "YYYY-MM-DD",

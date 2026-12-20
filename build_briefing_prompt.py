@@ -59,6 +59,7 @@ from get_portfolio import (
 from market_data import MARKET_SYMBOLS, MAX_CLOSE_AGE_DAYS, Technicals, is_stale, load_technicals
 from portfolio_policy import active_policy, load_policy, set_active_policy
 from trim_rules import load_snapshot_history, portfolio_signal
+from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUT_DIR = PROJECT_ROOT / "prompts"
@@ -741,17 +742,21 @@ def build_briefing(
     prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
+    watch_entries = parse_watchlist(load_portfolio_context()[0])
     technicals, technicals_problems = load_technicals(
-        [h["symbol"] for h in holdings], as_of.date(), BRIEFINGS_DIR / "prices", fetch=live_build
+        [h["symbol"] for h in holdings] + [entry.symbol for entry in watch_entries],
+        as_of.date(), BRIEFINGS_DIR / "prices", fetch=live_build,
     )
     history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
     found = compute_alerts(
         holdings, results, as_of, technicals, history, prior_snap, today_observation,
         prior_observation,
     )
-    first_seen = track_first_seen(
-        found, load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME), as_of.date()
-    )
+    saved_state = load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME)
+    first_seen = track_first_seen(found, saved_state, as_of.date())
+    zone = evaluate_watchlist(watch_entries, technicals, as_of.date())
+    for key in zone.keys():
+        first_seen[key] = saved_state.get(key, as_of.date().isoformat())
 
     prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
     coverage_note = (
@@ -787,7 +792,10 @@ def build_briefing(
             ("Identify a lot by account and acquired date.\n\n" + lots_table) if lots_table else "",
         ),
         cash_section=_section("Cash to deploy", format_cash_by_account(results)),
-        watchlist_section="",
+        watchlist_section=_section(
+            "Watchlist in a buy zone",
+            format_watchlist(zone, holdings, first_seen, as_of.date()),
+        ),
         market_section=_section(
             "Market", format_market(technicals, technicals_problems, history, as_of)
         ),

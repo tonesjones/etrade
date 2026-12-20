@@ -69,7 +69,7 @@ For a new channel, or if the model drifts from the instructions, run `.\daily.cm
 
 ### What the packet contains
 
-The packet is data only. A section with nothing in it is left out, except Act today, Holdings, Cash to deploy, and Market.
+The packet is data only. A section with nothing in it is left out, except Act today, Holdings, Cash to deploy, and Market. Watchlist in a buy zone appears only when a watchlist name is in the zone or has no price data.
 
 | Section | Content |
 |---------|---------|
@@ -79,6 +79,7 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, distance from the 200-day average, RSI, distance from the 52-week high. |
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
+| Watchlist in a buy zone | Watchlist names in the buy zone, with their technicals. See [Watch for buy zones](#watch-for-buy-zones). |
 | Market | SPY, QQQ, and SMH technicals, and the portfolio drawdown from its tracked peak. |
 | Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
 
@@ -136,7 +137,7 @@ After you pull, run `.\daily.cmd --instructions` and paste the result into the c
 | `daily.cmd --instructions` | Runs `build_briefing_prompt.py --instructions`. Writes `prompts/channel_instructions.md` and copies it. |
 | `daily.cmd` | Saves refreshed tokens to `.env` when needed, then runs `build_briefing_prompt.py` and copies the packet. |
 | `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. |
-| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json`. |
+| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json` (alert and buy-zone first-seen dates). |
 | `get_portfolio.py` | Full per-account dump with cost, P/L, and ST or LT status, to the clipboard and `briefings/portfolio_YYYY-MM-DD.txt`. For diagnostics. Don't paste it into the model. |
 
 The packet compares against the most recent earlier calendar day, not an earlier run on the same day. It needs a previous `briefings/weights_*.json`, or a dated `daily_briefing_prompt_*.md` from an older version. Without either, the header says "First packet".
@@ -158,6 +159,7 @@ The alert math and the limits in the instructions read `portfolio_policy.json`. 
 | `lt_soon_days` | Days before a lot turns long-term that the lot alerts start. Default 14. |
 | `big_move_pct` | Price move since the prior snapshot that raises `big_move`. Default 7. |
 | `drawdown_steps_pct` | Drawdown steps from the tracked peak. Default `[10, 20, 30]`. |
+| `buy_zone` | The buy-zone rule for the watchlist: `min_drop_from_high_pct`, `require_below_sma200`, and `rsi_oversold`. See [Watch for buy zones](#watch-for-buy-zones). |
 | `risk_off_glide_pct` | Direct-sleeve weight the instructions tell the model to work toward in Risk-Off. |
 | `st_gain_flag_dollars`, `lt_gain_flag_dollars` | Taxable short-term and long-term gain flags. `lt_gain_flag_dollars` also sets the `gain_lt_soon` size. |
 | `trim_rules.stretch`, `trim_rules.tax_rates` | Stretch thresholds (RSI, distance above the 50- and 200-day averages) and the estimated tax rates. The rates are estimates, not verified tax figures. |
@@ -175,12 +177,37 @@ python -m unittest discover -s tests -v
 
 ## Keep your profile and research between days
 
-To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional, and they go into the standing instructions, not the daily packet:
+To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional. `owner_profile` and `research` go into the standing instructions. `watchlist` goes into the daily packet:
 
 - `owner_profile` holds your horizon, cash reserve, withdrawals, tax facts, and hard limits. Its `preferences` list renders as a Preferences bullet with one sub-bullet per item. Use it for standing rules, such as how much a single name may exceed the soft limit.
 - `research` holds one dated record per held name or recurring candidate.
+- `watchlist` holds the names the packet checks for a buy zone. See [Watch for buy zones](#watch-for-buy-zones). Unlike the other sections, it feeds the packet.
 
 A blank owner profile reads as "not supplied". Run `.\daily.cmd --instructions` after you edit the file.
+
+## Watch for buy zones
+
+To have the packet flag good companies that have fallen into a value zone, add a `watchlist` list to `portfolio_context.json`. Each entry is a ticker, or an object with a `ticker` and a short `note`:
+
+```json
+"watchlist": [
+  "AAAA",
+  {"ticker": "BBBB", "note": "why you follow it"}
+]
+```
+
+The build uppercases the tickers, drops duplicates (the first entry and its note win), and ignores entries that aren't valid tickers. A name you hold can be on the list too. The packet shows it once, marked `held` with its weight. A name in the `broad_ai_cycle` sleeve is marked `AI-cycle`, so the model can apply the no-add rule.
+
+A name is in the zone when both conditions hold:
+
+- It is at least `min_drop_from_high_pct` below its 52-week high. The default is 25.
+- It is below its 200-day average, when `require_below_sma200` is `true`. The default is `true`.
+
+An RSI at or below `rsi_oversold` (default 35) adds `(oversold)` to the line. It doesn't change whether the name is in the zone. Change these three keys under `buy_zone` in `portfolio_policy.json`.
+
+Each line is marked `NEW` the first day the name is in the zone, then `In the zone since <date>`. The build records the date in `briefings/alert_state.json` under the key `buy_zone:<TICKER>`, and a name that leaves the zone loses its key. A name with no price data, or with a last close more than four days old, never counts as in the zone. The packet lists it under `No price data`.
+
+Each watchlist ticker costs one Tiingo request per day, and a held name that is also on the list costs one request in total. Check Tiingo's free-tier request limits before you add a long list.
 
 ## Include stock-plan shares that the API doesn't return
 
@@ -228,6 +255,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | `daily_briefing.py` | Runs authorization and the live build for `daily.cmd`. |
 | `build_briefing_prompt.py` | Builds the packet from live E\*TRADE data, or renders the standing instructions. |
 | `alerts.py` | Computes alerts and ongoing conditions, and tracks first-seen dates. |
+| `watchlist.py` | Reads the watchlist and finds the names in the buy zone. |
 | `trim_rules.py` | Snapshot-history signals, stretch checks, and the lowest-tax sell order. |
 | `market_data.py` | End-of-day prices from Tiingo and the technicals. |
 | `get_portfolio.py` | Portfolio dump with cost, P/L, and ST or LT status. |
