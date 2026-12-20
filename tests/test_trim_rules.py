@@ -1,4 +1,4 @@
-"""Owner trim rules: price history, triggers, sell order, ranking, and import checks."""
+"""Owner trim rules: price history, triggers, sell order, and ranking."""
 
 import json
 import tempfile
@@ -7,8 +7,6 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-import test_import_response as tir
 
 import build_briefing_prompt as briefing
 import trim_rules as tr
@@ -71,8 +69,8 @@ class TrimRuleTestCase(unittest.TestCase):
         set_active_policy(replace(policy, trim_rules=replace(policy.trim_rules, **changes)))
 
     def review(self, holdings, history, results=(), total=1_000_000.0, cluster_mv=0.0,
-               technicals=None, context=None):
-        return tr.review(holdings, list(results), total, cluster_mv, history, AS_OF, context,
+               technicals=None):
+        return tr.review(holdings, list(results), total, cluster_mv, history, AS_OF,
                          technicals or {})
 
 
@@ -225,27 +223,12 @@ class TriggerTests(TrimRuleTestCase):
         self.assertIn("RSI 75 (≥ 70)", item.detail)
         self.assertIn("+45% vs 200-day (≥ 40%)", item.detail)
 
-    def test_reviews_rest_only_after_an_accepted_answer(self):
+    def test_reviews_fire_every_day_their_condition_holds(self):
         rows = [holding("AAA", 160_000, 16.0, gain=10_000)]
         technicals = {"AAA": tech("AAA", rsi=80)}
-        first = self.review(rows, [snap("2026-11-05")], technicals=technicals)
-        self.assertEqual([t.kind for t in first.triggers], ["REBALANCE", "STRETCHED"])
-        # A saved prompt with no accepted answer does not start the cooldown.
-        (self.root / "briefing_2026-11-01.json").write_text(
-            json.dumps({"rule_triggers": [t.to_meta() for t in first.triggers]})
-        )
-        self.assertEqual(len(self.review(rows, [snap("2026-11-05")],
-                                         technicals=technicals).triggers), 2)
-        answers = [{"rule": t.rule_id, "kind": t.kind, "scope": t.scope, "response": "HOLD"}
-                   for t in first.triggers]
-        for answered_on, expected in (("2026-11-01", 0), ("2026-10-29", 2), ("2026-11-05", 2)):
-            with self.subTest(answered_on=answered_on):
-                context = {"decision_history": [
-                    {"as_of": answered_on, "rule_answers": answers}, "junk",
-                ]}
-                again = self.review(rows, [snap("2026-11-05")], technicals=technicals,
-                                    context=context)
-                self.assertEqual(len(again.triggers), expected)
+        for _day in range(2):
+            trim = self.review(rows, [snap("2026-11-05")], technicals=technicals)
+            self.assertEqual([t.kind for t in trim.triggers], ["REBALANCE", "STRETCHED"])
 
     def test_stale_technicals_never_fire_a_review(self):
         rows = [holding("AAA", 50_000, 5.0, gain=10_000)]
@@ -256,19 +239,6 @@ class TriggerTests(TrimRuleTestCase):
         fresh = replace(old, last_date="2026-11-01")
         self.assertTrue(self.review(rows, [snap("2026-11-05")],
                                    technicals={"AAA": fresh}).triggers)
-
-    def test_owner_approved_exception_holds_a_binding_limit(self):
-        history = [snap(d, cluster=45.0) for d in days(5)]
-        for until, fires in (("2026-11-05", False), ("2026-11-04", True), ("soon", True)):
-            with self.subTest(until=until):
-                context = {"limit_exceptions": [{
-                    "kind": "SLEEVE", "scope": "direct_ai_semi", "approved_until": until,
-                    "note": "owner accepts until earnings",
-                }]}
-                trim = self.review([], history, cluster_mv=450_000.0, context=context)
-                self.assertEqual(bool(trim.triggers), fires)
-                text = tr.format_rule_triggers(trim)
-                self.assertEqual("owner-approved exception until 2026-11-05" in text, not fires)
 
     def test_rules_off_without_trim_rules(self):
         set_active_policy(replace(active_policy(), trim_rules=None))
@@ -290,7 +260,7 @@ class FormatTests(TrimRuleTestCase):
     def test_snapshot_fallback_and_missing_note(self):
         rows = [holding("AAA", 50_000, 5.0)]
         history = [snap("2026-10-01", AAA=100), snap("2026-11-05", AAA=80)]
-        trim = tr.review(rows, [], 1e6, 0.0, history, AS_OF, None, {},
+        trim = tr.review(rows, [], 1e6, 0.0, history, AS_OF, {},
                          ["TIINGO_API_KEY is not set in .env"])
         text = tr.format_risk_signals(trim, rows)
         self.assertIn("Technicals missing: TIINGO_API_KEY is not set in .env.", text)
@@ -345,7 +315,7 @@ class SellOrderTests(TrimRuleTestCase):
         rows = [holding("AAA", 4_000, 25.0)]
         trim = self.review(rows, [snap("2026-11-05", AAA=100)], self.results(), total=16_000)
         text = tr.format_rule_triggers(trim)
-        self.assertIn("R1 HARD_CAP", text)
+        self.assertIn("**HARD_CAP** (limit)", text)
         self.assertIn("IRA …3333 AAA: 5 sh $500 (no tax)", text)
         self.assertIn("Lowest-tax order:", text)
 
@@ -361,221 +331,10 @@ class RankingTests(TrimRuleTestCase):
         set_active_policy(replace(active_policy(), max_focus_names=2))
         policy = briefing.briefing_output_policy(
             rows, [{"symbol": "LOSS"}], [], {"holdings": []}, None,
-            {"positions": []}, None, AS_OF, None, trim,
+            {"positions": []}, None, trim,
         )
         self.assertEqual(set(policy.material_symbols), {"BIG", "HOT"})
         self.assertIn("LOSS", policy.monitor_symbols)
-
-
-SOURCE = [{"url": "https://example.com/release", "date": "2026-09-17"}]
-REASON = "Raised guidance on 2026-09-17 lifts near-term cash flow."
-
-
-class RuleResponseImportTests(unittest.TestCase):
-    setUp = tir.ImportResponseTests.setUp
-    write_briefing = tir.ImportResponseTests.write_briefing
-    validate = tir.ImportResponseTests.validate
-    codes = staticmethod(tir.ImportResponseTests.codes)
-
-    def fire(self, min_sell=250.0, kind="HARD_CAP", regime_required=False):
-        path = self.briefings / "briefing_latest.json"
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        meta["rule_triggers"] = [] if kind is None else [{
-            "rule_id": "R1", "kind": kind, "scope": "AAA", "symbols": ["AAA"],
-            "min_sell": min_sell, "detail": "", "binding": kind in tr.BINDING_KINDS,
-        }]
-        meta["regime_required"] = regime_required
-        path.write_text(json.dumps(meta), encoding="utf-8")
-
-    def reply(self, trades=(), responses=None, web_research=True, regime=None):
-        text = tir.reply_text(list(trades), web_research=web_research)
-        if responses is None and regime is None:
-            return text
-        payload = json.loads(tir.imp.extract_json_block(text))
-        payload["rule_responses"] = responses or []
-        if regime is not None:
-            payload["market_regime"] = regime
-        return "```json\n" + json.dumps(payload) + "\n```\n"
-
-    def errors(self, *args, **kwargs):
-        checks, _parsed, _computed = self.validate(self.reply(*args, **kwargs))
-        return self.codes(checks, "ERROR"), self.codes(checks, "WARN")
-
-    def test_no_triggers_keeps_old_behavior(self):
-        checks, _parsed, _computed = self.validate(self.reply())
-        self.assertEqual(self.codes(checks), [])
-
-    def test_keep_without_a_response_is_rejected(self):
-        self.fire()
-        self.assertIn("rule_response_missing", self.errors()[0])
-
-    def test_comply_is_checked_on_net_exposure(self):
-        comply = [{"rule": "R1", "response": "COMPLY"}]
-        for minimum, trades, ok in (
-            (300.0, [tir.sell(quantity=3)], True),
-            (300.9, [tir.sell(quantity=3)], True),
-            (302.0, [tir.sell(quantity=3)], False),
-            (250.0, [tir.sell(quantity=3), tir.buy(ticker="AAA", quantity=3)], False),
-            (250.0, [tir.sell(quantity=3), tir.buy(ticker="BBB", quantity=3)], True),
-        ):
-            with self.subTest(minimum=minimum, trades=len(trades)):
-                self.fire(min_sell=minimum)
-                errors, _warns = self.errors(trades, comply)
-                self.assertEqual("rule_trim_too_small" not in errors, ok)
-
-    def test_exception_needs_evidence_and_stays_unresolved(self):
-        self.fire()
-        for item, code in (
-            ({"reason": "thesis intact"}, "rule_reason_incomplete"),
-            ({"reason": REASON}, "rule_reason_incomplete"),
-            ({"reason": REASON, "sources": [{"url": "example.com", "date": "2026-09-17"}]},
-             "rule_reason_incomplete"),
-            ({"reason": REASON, "sources": [{"url": "https://x.com", "date": "2026-02-30"}]},
-             "rule_reason_incomplete"),
-            ({"reason": REASON, "sources": [{"url": "https://x.com", "date": "2026-12-01"}]},
-             "rule_reason_incomplete"),
-        ):
-            with self.subTest(item=item):
-                errors, _warns = self.errors([], [{"rule": "R1", "response": "EXCEPTION", **item}])
-                self.assertIn(code, errors)
-        good = [{"rule": "r1", "response": "exception", "reason": REASON, "sources": SOURCE}]
-        errors, warns = self.errors([], good)
-        self.assertEqual(errors, [])
-        self.assertIn("binding_limit_unresolved", warns)
-        errors, _warns = self.errors([], [{"rule": "R1", "response": "OVERRIDE",
-                                           "reason": REASON, "sources": SOURCE}])
-        self.assertIn("rule_response_invalid", errors)
-
-    def test_review_answers_are_trim_or_supported_hold(self):
-        self.fire(min_sell=0.0, kind="STRETCHED")
-        trim = [{"rule": "R1", "response": "TRIM"}]
-        self.assertIn("rule_trim_too_small", self.errors([], trim)[0])
-        self.assertEqual(self.errors([tir.sell(quantity=1)], trim)[0], [])
-        thin = [{"rule": "R1", "response": "HOLD", "reason": "momentum"}]
-        self.assertIn("rule_reason_incomplete", self.errors([], thin)[0])
-        hold = [{"rule": "R1", "response": "HOLD", "reason": REASON, "sources": SOURCE}]
-        self.assertEqual(self.errors([], hold)[0], [])
-        comply = [{"rule": "R1", "response": "COMPLY"}]
-        self.assertIn("rule_response_invalid", self.errors([tir.sell(quantity=1)], comply)[0])
-
-    def test_invalid_and_unknown_responses(self):
-        self.fire()
-        bad = [{"rule": "R1", "response": "HOLD"}, {"rule": "R9", "response": "COMPLY"}]
-        errors, warns = self.errors([], bad)
-        self.assertIn("rule_response_invalid", errors)
-        self.assertIn("rule_response_unknown", warns)
-
-    def test_market_regime_needs_a_label_and_evidence(self):
-        self.fire(kind=None, regime_required=True)
-        self.assertIn("market_regime_missing", self.errors()[0])
-        self.assertIn("market_regime_missing", self.errors(regime={"regime": "SIDEWAYS"})[0])
-        self.assertIn("market_regime_unsupported", self.errors(regime={"regime": "NEUTRAL"})[0])
-        regime = {"regime": "neutral", "reason": REASON, "sources": SOURCE}
-        self.assertEqual(self.errors(regime=regime), ([], []))
-        errors, warns = self.errors(regime=regime | {"regime": "RISK_OFF"})
-        self.assertEqual(errors, [])
-        self.assertIn("risk_off_without_sleeve_sale", warns)
-
-    def test_no_research_defers_rules_with_a_warning(self):
-        self.fire()
-        no_names = [{"ticker": t, "view": "INSUFFICIENT_EVIDENCE", "action": "NO_ACTION"}
-                    for t in ("AAA", "BBB")]
-        text = tir.reply_text([], web_research=False, names_list=no_names)
-        checks, _p, _c = self.validate(text)
-        self.assertEqual(self.codes(checks, "ERROR"), [])
-        self.assertIn("rule_responses_deferred", self.codes(checks, "WARN"))
-
-    def validate_with(self, reply, context):
-        _f, total, _n, results, as_of = tir.portfolio.parse_portable_portfolio_text(
-            (self.briefings / "portfolio_2026-09-18.txt").read_text(encoding="utf-8")
-        )
-        meta = json.loads((self.briefings / "briefing_latest.json").read_text(encoding="utf-8"))
-        return tir.imp.validate_reply(reply, meta, results, total, as_of, context)
-
-    def test_buy_above_the_hard_cap_needs_an_owner_exception(self):
-        set_active_policy(load_policy())
-        new_name = [tir.buy(ticker="NEW", quantity=5, est_price=100.0)]
-        checks, _p, _c = self.validate_with(self.reply(new_name), {})
-        self.assertIn("hard_cap_exceeded_by_buy", self.codes(checks, "ERROR"))
-        checks, _p, _c = self.validate_with(self.reply([tir.buy(ticker="BBB", quantity=1)]), {})
-        self.assertIn("hard_cap_exceeded_by_buy", self.codes(checks, "ERROR"))
-        for until, allowed in (("2026-09-30", True), ("2026-09-17", False)):
-            with self.subTest(until=until):
-                context = {"limit_exceptions": [
-                    {"kind": "HARD_CAP", "scope": "NEW", "approved_until": until},
-                ]}
-                checks, _p, _c = self.validate_with(self.reply(new_name), context)
-                errors = self.codes(checks, "ERROR")
-                self.assertEqual("hard_cap_exceeded_by_buy" not in errors, allowed)
-                self.assertEqual("hard_cap_exception_used" in self.codes(checks, "WARN"),
-                                 allowed)
-
-    def test_buy_limit_counts_every_share_class(self):
-        policy = load_policy()
-        set_active_policy(replace(policy, share_classes={"NEW": "BBB"}, trim_rules=replace(
-            policy.trim_rules, single_name_hard_cap_pct=30.0)))
-        trades = [tir.buy(ticker="NEW", quantity=1, est_price=1.0)]
-        checks, _p, computed = self.validate_with(self.reply(trades), {})
-        weights = computed["weights"]
-        self.assertLess(weights["tickers"]["NEW"]["after"], 1.0)
-        self.assertGreater(weights["issuers_after"]["BBB"], 30.0)
-        self.assertIn("hard_cap_exceeded_by_buy", self.codes(checks, "ERROR"))
-        context = {"limit_exceptions": [
-            {"kind": "HARD_CAP", "scope": "BBB", "approved_until": "2026-09-30"},
-        ]}
-        checks, _p, _c = self.validate_with(self.reply(trades), context)
-        self.assertIn("hard_cap_exception_used", self.codes(checks, "WARN"))
-
-    def test_only_validated_answers_start_the_cooldown(self):
-        self.fire(min_sell=0.0, kind="STRETCHED")
-        bare_hold = [{"rule": "R1", "response": "HOLD"}]
-        no_names = [{"ticker": t, "view": "INSUFFICIENT_EVIDENCE", "action": "NO_ACTION"}
-                    for t in ("AAA", "BBB")]
-        payload = json.loads(tir.imp.extract_json_block(
-            tir.reply_text([], web_research=False, names_list=no_names)
-        ))
-        payload["rule_responses"] = bare_hold
-        unresearched = "```json\n" + json.dumps(payload) + "\n```\n"
-        checks, _p, computed = self.validate(unresearched)
-        self.assertEqual(self.codes(checks, "ERROR"), [])
-        self.assertEqual(computed["rule_answers"], [])
-        _checks, _p, computed = self.validate(self.reply([], bare_hold))
-        self.assertEqual(computed["rule_answers"], [])
-        hold = [{"rule": "R1", "response": "HOLD", "reason": REASON, "sources": SOURCE}]
-        _checks, _p, computed = self.validate(self.reply([], hold))
-        self.assertEqual(
-            [(a["kind"], a["scope"], a["response"]) for a in computed["rule_answers"]],
-            [("STRETCHED", "AAA", "HOLD")],
-        )
-        meta = {"briefing_id": "b", "as_of": "2026-09-18"}
-        tir.imp.record_accepted_response(self.context, payload, meta, "claude", "x", [])
-        context = json.loads(self.context.read_text(encoding="utf-8"))
-        self.assertNotIn("rule_answers", context["decision_history"][-1])
-        self.assertEqual(tr.answered_reviews(context, "2026-09-20"), {})
-
-    def test_answers_reach_the_decision_history_with_kind_and_scope(self):
-        parsed = {"names": []}
-        answers = [
-            {"rule": "R1", "kind": "SLEEVE", "scope": "direct_ai_semi",
-             "response": "EXCEPTION", "reason": REASON},
-            {"rule": "R2", "kind": "STRETCHED", "scope": "AAA", "response": "HOLD",
-             "reason": REASON},
-        ]
-        meta = {"briefing_id": "b", "as_of": "2026-09-18"}
-        tir.imp.record_accepted_response(self.context, parsed, meta, "claude", "h", answers)
-        entry = json.loads(self.context.read_text(encoding="utf-8"))["decision_history"][-1]
-        self.assertIn("R1 EXCEPTION REQUESTED (limit unresolved)", entry["portfolio_action"])
-        self.assertIn("R2 HOLD", entry["portfolio_action"])
-        self.assertIn(REASON, entry["rationale"])
-        self.assertEqual(
-            [(a["kind"], a["scope"], a["response"]) for a in entry["rule_answers"]],
-            [("SLEEVE", "direct_ai_semi", "EXCEPTION"), ("STRETCHED", "AAA", "HOLD")],
-        )
-        self.assertEqual(
-            tr.answered_reviews(json.loads(self.context.read_text(encoding="utf-8")),
-                                "2026-09-20"),
-            {("SLEEVE", "direct_ai_semi"): "2026-09-18", ("STRETCHED", "AAA"): "2026-09-18"},
-        )
 
 
 if __name__ == "__main__":

@@ -6,8 +6,8 @@ Include this manual supplement in combined exposure calculations when relevant. 
 
 ## Daily workflow and verification
 
-Follow the README's Daily workflow. `.\daily.cmd` authorizes when needed, builds the refreshed prompt, then waits for the copied model reply and imports it (`.\daily.cmd codex` selects that engine). `.\reply.cmd` imports a reply later from the clipboard. These commands can authorize API access, fetch live data, or import local proposals; they are not routine code-verification commands.
+Follow the README's Daily workflow. `.\daily.cmd` authorizes when needed, builds the refreshed prompt, and copies it to the clipboard. The owner pastes it into a model with web search, such as the Duet stocks channel. This command can authorize API access and fetch live data, so it is not a routine code-verification command.
 
-Importing a proposal does not execute a trade. Review ACCEPTED/REJECTED, reasoning, tax impact, and buying power, then place any approved trade manually in E*TRADE. Keep credentials and private portfolio output out of commits.
+The model's reply is a proposal. The owner places any trade manually in E*TRADE. Keep credentials and private portfolio output out of commits.
 
-For code changes, use the existing environment to run `ruff check .` and `python -m unittest discover -s tests -v`. Do not run the live daily or reply workflow merely to verify documentation.
+For code changes, use the existing environment to run `ruff check .` and `python -m unittest discover -s tests -v`. Do not run the live daily workflow merely to verify documentation.

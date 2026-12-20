@@ -39,16 +39,12 @@ class FocusCapTests(unittest.TestCase):
         patcher = patch.object(briefing, "BRIEFINGS_DIR", self.root)
         patcher.start()
         self.addCleanup(patcher.stop)
-        (self.root / "candidate_refresh_state.json").write_text(
-            json.dumps({"last_requested": "2026-10-26"}), encoding="utf-8"
-        )
 
     def policy(self, today, prior, observation=None, prior_observation=None,
                holdings=(), harvest=(), breaches=()):
         return briefing.briefing_output_policy(
             list(holdings), list(harvest), list(breaches), today, prior,
             observation or {"positions": []}, prior_observation or {"positions": []},
-            AS_OF,
         )
 
     def test_appear_and_disappear_use_market_value_floor(self):
@@ -113,18 +109,6 @@ class FocusCapTests(unittest.TestCase):
             ), set(),
         )
 
-    def test_decision_day_does_not_advance_weekly_candidates(self):
-        today = {"holdings": [holding("AAA", 5000)]}
-        prior = {"holdings": []}
-        for days_ago, expected in ((0, True), (1, False), (6, False), (7, True)):
-            with self.subTest(days_ago=days_ago):
-                (self.root / "candidate_refresh_state.json").write_text(
-                    json.dumps({"last_requested": f"2026-10-{27 - days_ago}"}), encoding="utf-8"
-                )
-                policy = self.policy(today, prior)
-                self.assertEqual(policy.mode, "DECISION DAY")
-                self.assertEqual(policy.refresh_candidates, expected)
-
     def test_focus_cap_ranks_reasons_then_value_then_symbol(self):
         holdings = [
             holding("SMALL", 70_000, 7), holding("ZSIZE", 80_000, 8),
@@ -174,7 +158,7 @@ class FocusCapTests(unittest.TestCase):
             briefing.format_focus_block(policy),
         )
 
-    def test_build_metadata_only_requires_kept_focus_plus_manual_snps(self):
+    def test_build_requires_only_kept_focus_plus_manual_snps(self):
         holdings = [holding(f"NAME{i}", 30_000 - i * 1000) for i in range(10)]
         manual = {"total_shares": 1, "lots": [{
             "symbol": "SNPS", "acquired": "2023-01-01", "benefit_type": "ESPP",
@@ -186,8 +170,6 @@ class FocusCapTests(unittest.TestCase):
               patch.object(briefing, "load_prior_observation", return_value=(None, ""))):
             result = briefing.build_briefing(holdings, [], 1_000_000, AS_OF, "")
         expected = [f"NAME{i}" for i in range(8)] + ["SNPS"]
-        self.assertEqual(result.meta["focus_symbols"], expected)
-        self.assertEqual(result.meta["monitor_symbols"], ["NAME8", "NAME9"])
         focus = result.prompt.split("**Focus names** (analyze every one):")[1].split(
             "**Changes since last snapshot:**"
         )[0]

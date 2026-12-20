@@ -332,16 +332,6 @@ class BriefingPolicyTests(unittest.TestCase):
                                 "decision_trigger": "Revenue growth below 5%",
                             }
                         },
-                        "decision_history": [
-                            {
-                                "as_of": "2026-09-07",
-                                "scope": "ABC",
-                                "portfolio_action": "KEEP",
-                                "decision_basis": "THESIS SUPPORTED",
-                                "decision_trigger": "Revenue growth below 5%",
-                                "approval_state": "NOT APPROVED",
-                            }
-                        ],
                     }
                 ),
                 encoding="utf-8",
@@ -350,7 +340,6 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertIn("2026-09-08", status)
         self.assertIn("10+ years", briefing.format_owner_profile(context))
         self.assertIn("FCF yield above 4%", briefing.format_research_records(context))
-        self.assertIn("NOT APPROVED", briefing.format_decision_history(context))
 
     def test_prompt_separates_cash_components(self):
         as_of = datetime(2026, 8, 12, 16, 0, tzinfo=ET)
@@ -372,7 +361,7 @@ class BriefingPolicyTests(unittest.TestCase):
             )
         self.assertIn("**Cash composition:** SGOV $900, CASH $100", prompt)
 
-    def test_routine_prompt_defers_candidate_refresh(self):
+    def test_unchanged_snapshot_is_a_routine_day(self):
         as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
         prior_as_of = datetime(2026, 9, 17, 16, 0, tzinfo=ET)
         holdings = SGOV_AND_CASH()
@@ -406,14 +395,7 @@ class BriefingPolicyTests(unittest.TestCase):
             with (
                 patch.object(briefing, "BRIEFINGS_DIR", briefings),
                 patch.object(briefing, "OUT_DIR", prompts),
-                patch.object(
-                    briefing,
-                    "load_portfolio_context",
-                    return_value=(
-                        {"candidate_review_history": [{"completed_at": "2026-09-17"}]},
-                        "_Recent candidate review._",
-                    ),
-                ),
+                patch.object(briefing, "load_portfolio_context", return_value=({}, "_None_")),
             ):
                 prompt = briefing.build_prompt(
                     holdings,
@@ -424,8 +406,6 @@ class BriefingPolicyTests(unittest.TestCase):
                     results=[],
                 )
         self.assertIn("**Output mode:** ROUTINE DAY", prompt)
-        self.assertIn("**Candidate refresh:** no", prompt)
-        self.assertNotIn("Refresh the candidate list.", prompt)
 
     def test_weight_change_makes_a_decision_day(self):
         as_of = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
@@ -462,7 +442,6 @@ class BriefingPolicyTests(unittest.TestCase):
             prior_weights,
             {"positions": [], "reviews": []},
             {"positions": [], "reviews": []},
-            as_of,
         )
         self.assertEqual(policy.mode, "DECISION DAY")
         self.assertIn("AMD", policy.material_symbols)
@@ -853,7 +832,7 @@ class BriefingPolicyTests(unittest.TestCase):
         )
         observation = {"positions": [], "reviews": []}
         policy = briefing.briefing_output_policy(
-            [amd, voo], [], [amd], snap, snap, observation, observation, as_of
+            [amd, voo], [], [amd], snap, snap, observation, observation
         )
         self.assertEqual(policy.mode, "ROUTINE DAY")
         self.assertEqual(policy.material_symbols, ("AMD",))
@@ -881,7 +860,7 @@ class BriefingPolicyTests(unittest.TestCase):
         )
         observation = {"positions": [], "reviews": []}
         policy = briefing.briefing_output_policy(
-            holdings, [], [], snap, snap, observation, observation, as_of
+            holdings, [], [], snap, snap, observation, observation
         )
         self.assertEqual(policy.mode, "ROUTINE DAY")
         reasons = dict(policy.focus_reasons)

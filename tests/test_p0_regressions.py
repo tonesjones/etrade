@@ -222,7 +222,7 @@ class TermFromDatesTests(unittest.TestCase):
 
 
 class PromptContractTests(unittest.TestCase):
-    def test_prompt_has_briefing_id_and_web_guard(self):
+    def test_prompt_has_web_guard_and_no_reply_contract(self):
         now = datetime(2026, 9, 18, 18, 0, tzinfo=ET)
         results = [taxable_result([position("AAA", 1000.0)])]
         holdings, accounts = briefing.consolidate(results, 1000.0)
@@ -234,11 +234,9 @@ class PromptContractTests(unittest.TestCase):
                 result = briefing.build_briefing(
                     holdings, accounts, 1000.0, now, "portfolio", results=results,
                 )
-        meta, prompt = result.meta, result.prompt
-        self.assertRegex(meta["briefing_id"], r"^2026-09-18-[0-9a-f]{8}$")
-        self.assertIn(f'"briefing_id": "{meta["briefing_id"]}"', prompt)
-        self.assertIn("Actions JSON", prompt)
-        self.assertIn("If you cannot search the web", prompt)
+        self.assertIn("If you cannot search the web", result.prompt)
+        self.assertNotIn("Actions JSON", result.prompt)
+        self.assertNotIn("```json", result.prompt)
 
 
 if __name__ == "__main__":

@@ -14,9 +14,8 @@ import re
 import sys
 from argparse import ArgumentParser
 from collections import defaultdict
-from dataclasses import dataclass, is_dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
-from hashlib import sha256
 from pathlib import Path
 
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
@@ -34,9 +33,7 @@ from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tes
     save_weights_snapshot,
     snapshot_dict,
 )
-from execution_tracking import execution_detail, reconcile_context_file
 from get_portfolio import (
-    PORTABLE_BEGIN,
     AuthExpiredError,
     PortfolioDataError,
     account_tail,
@@ -47,8 +44,6 @@ from get_portfolio import (
     fetch_snps_quote,
     fmt_signed_money,
     fmt_signed_pct,
-    format_portable_portfolio_text,
-    get_accounts_api,
     is_cash_symbol,
     long_term_date,
     lot_term_conflict,
@@ -79,36 +74,12 @@ class BriefingBuildResult:
     prompt: str
     weights_snapshot: dict
     observation_snapshot: dict
-    # What import_response.py needs to tie a model reply back to this prompt.
-    meta: dict | None = None
-
-
-def make_briefing_id(as_of: datetime, weights_snapshot: dict, identity: dict | None = None) -> str:
-    """Date plus a short hash of the data, so a reply can be matched to its prompt."""
-    payload = identity if identity is not None else weights_snapshot
-    digest = sha256(
-        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
-    ).hexdigest()
-    return f"{as_of:%Y-%m-%d}-{digest[:8]}"
-
-
-def _canonical_identity(value):
-    if is_dataclass(value) and not isinstance(value, type):
-        return _canonical_identity(vars(value))
-    if isinstance(value, dict):
-        return {key: _canonical_identity(item) for key, item in sorted(value.items())}
-    if isinstance(value, (set, frozenset)):
-        return sorted(_canonical_identity(item) for item in value)
-    if isinstance(value, (tuple, list)):
-        return [_canonical_identity(item) for item in value]
-    return value
 
 
 @dataclass(frozen=True)
 class BriefingOutputPolicy:
     mode: str
     material_symbols: tuple[str, ...]
-    refresh_candidates: bool
     # Why each material symbol is in focus, and the sized names that are only monitored.
     focus_reasons: tuple[tuple[str, tuple[str, ...]], ...] = ()
     monitor_symbols: tuple[str, ...] = ()
@@ -342,40 +313,8 @@ def format_research_records(context: dict) -> str:
     )
 
 
-def format_decision_history(context: dict) -> str:
-    history = context.get("decision_history")
-    if not isinstance(history, list) or not history:
-        return "_No prior analytical proposal was captured. Use NOT CAPTURED; do not infer it from broker changes._"
-    rows = []
-    for item in history[-12:]:
-        if not isinstance(item, dict):
-            continue
-        approval = item.get("approval_state") or "NOT RECORDED"
-        detail = execution_detail(item)
-        if detail:
-            approval = f"{approval}: {detail}"
-        rows.append(
-            "| {date} | {scope} | {action} | {basis} | {rationale} | {trigger} | {approval} |".format(
-                date=item.get("as_of") or "UNKNOWN",
-                scope=item.get("scope") or "UNKNOWN",
-                action=item.get("portfolio_action") or "UNKNOWN",
-                basis=item.get("decision_basis") or "UNKNOWN",
-                rationale=item.get("rationale") or "UNKNOWN",
-                trigger=item.get("decision_trigger") or "UNKNOWN",
-                approval=approval,
-            )
-        )
-    if not rows:
-        return "_No usable prior analytical proposal was captured._"
-    return (
-        "| As of | Scope | Proposal | Decision basis | Rationale | Trigger | Approval state |\n"
-        "|---|---|---|---|---|---|---|\n"
-        + "\n".join(rows)
-    )
-
-
 def format_context_block(context: dict) -> str:
-    """Owner profile always; research notes and decision history only when supplied."""
+    """Owner profile always; research notes only when supplied."""
     profile = context.get("owner_profile")
     filled = isinstance(profile, dict) and any(
         str(value).strip().upper() not in ("", "UNKNOWN") for value in profile.values()
@@ -393,17 +332,7 @@ def format_context_block(context: dict) -> str:
             "start from these and refresh anything dated before the last snapshot):\n"
             + format_research_records(context)
         )
-    if has_decision_history(context):
-        parts.append(
-            "**Decision history** (earlier analytical proposals, not trade authority):\n"
-            + format_decision_history(context)
-        )
     return "\n\n".join(parts)
-
-
-def has_decision_history(context: dict) -> bool:
-    history = context.get("decision_history")
-    return isinstance(history, list) and any(isinstance(item, dict) for item in history)
 
 
 def sleeve_member_text(symbols: tuple[str, ...]) -> str:
@@ -849,8 +778,6 @@ def briefing_output_policy(
     prior_snap: dict | None,
     today_observation: dict,
     prior_observation: dict | None,
-    as_of: datetime,
-    context: dict | None = None,
     trim: TrimReview | None = None,
 ) -> BriefingOutputPolicy:
     """Choose compact daily output or expanded decision-day output."""
@@ -864,32 +791,6 @@ def briefing_output_policy(
         current_breaches = {row["symbol"] for row in breaches}
         decision_day = decision_day or prior_breaches != current_breaches
 
-    requested_dates = []
-    state_path = BRIEFINGS_DIR / "candidate_refresh_state.json"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        raw_date = state.get("last_requested") if isinstance(state, dict) else None
-        if raw_date:
-            requested_dates.append(datetime.fromisoformat(str(raw_date)).date())
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        pass
-    if context is not None:
-        completed_dates = []
-        for record in context.get("candidate_review_history") or []:
-            if not isinstance(record, dict):
-                continue
-            raw_date = record.get("completed_at") or record.get("as_of")
-            try:
-                completed_dates.append(datetime.fromisoformat(str(raw_date)).date())
-            except (TypeError, ValueError):
-                continue
-        requested_dates.extend(completed_dates)
-    last_requested = max(requested_dates) if requested_dates else None
-    days_since_request = (as_of.date() - last_requested).days if last_requested else None
-    # Keep same-day rebuilds useful: each saved briefing that requests a refresh
-    # still carries the request, while its date remains the cadence anchor.
-    weekly_due = last_requested is None or days_since_request == 0 or days_since_request >= 7
-    refresh_candidates = first_run or weekly_due
     required = must_analyze_holdings(
         holdings, {row["symbol"] for row in harvest_reviews}
     )
@@ -904,10 +805,10 @@ def briefing_output_policy(
     if trim is not None:
         for trigger in trim.triggers:
             if trigger.kind == "SLEEVE":
-                for leg in trim.plans.get(trigger.rule_id) or ():
-                    add_reason(leg.symbol, f"in the {trigger.rule_id} sell plan", 0)
+                for leg in trigger.plan:
+                    add_reason(leg.symbol, "in the SLEEVE sell plan", 0)
             else:
-                add_reason(trigger.scope, f"{trigger.rule_id} {trigger.kind}", 0)
+                add_reason(trigger.scope, trigger.kind, 0)
     cap = active_policy().single_name_cap_pct
     for row in breaches:
         add_reason(row["symbol"], f"above {cap:g}% single-name limit", 1)
@@ -935,7 +836,6 @@ def briefing_output_policy(
     return BriefingOutputPolicy(
         mode="DECISION DAY" if decision_day else "ROUTINE DAY",
         material_symbols=tuple(sorted(focus)),
-        refresh_candidates=refresh_candidates,
         focus_reasons=tuple((s, tuple(reasons[s])) for s in focus),
         monitor_symbols=tuple(monitor),
         deferred_focus_reasons=tuple((s, tuple(reasons[s])) for s in deferred),
@@ -966,7 +866,7 @@ def format_constraint_math(holdings, grand_total: float, cluster_mv: float) -> s
         lines.append(
             f"- Direct AI/semi: **{fmt_money(c40)}** to {active_policy().cluster_soft_cap_pct:g}%; "
             f"**{fmt_money(c38)}** to {active_policy().cluster_do_not_increase_pct:g}%. Do not add. "
-            "Rule triggers show whether a cut is required and which shares are untaxed."
+            "Rule triggers show which shares are untaxed."
         )
     if not lines:
         return "- No single-name or cluster cap currently requires a sale."
@@ -1264,7 +1164,6 @@ def build_briefing(
         cluster_mv,
         load_snapshot_history(BRIEFINGS_DIR, today_snap),
         as_of,
-        context,
         technicals,
         technicals_problems,
     )
@@ -1276,8 +1175,6 @@ def build_briefing(
         prior_snap,
         today_observation,
         prior_observation,
-        as_of,
-        context,
         trim,
     )
     if manual_identity["coverage"] == "manual" and "SNPS" not in output_policy.material_symbols:
@@ -1303,63 +1200,13 @@ def build_briefing(
     research_window = (
         f"since the last snapshot ({prior_date})" if prior_date else "from the last 30 days"
     )
-    marginal_block = (
-        f"\n**Marginal $10k from SGOV:**\n{marginal_10k}\n"
-        if output_policy.refresh_candidates
-        else ""
-    )
-    continuity_rule = (
-        "**Prior proposals.** For each proposal in the decision history, mark today's as "
-        "UNCHANGED / MODIFIED / REVERSED / RESOLVED. MODIFIED or REVERSED needs a dated new fact "
-        "that invalidates an earlier assumption, a fired rule trigger, or a price move past an earlier "
-        "trigger; a fresh look or a vaguely better outlook is not enough. "
-        "Treat a proposal as executed when its approval state is EXECUTED CONFIRMED (an E*TRADE "
-        "transaction matched it). EXECUTED (INFERRED FROM POSITIONS) means the shares changed by "
-        "the proposed amount with no matching transaction; treat it as likely executed. "
-        "PARTIALLY EXECUTED means only part was traded; SUPERSEDED means a newer proposal replaced "
-        "it. Anything else was not executed.\n\n"
-        if has_decision_history(context)
-        else ""
-    )
-    if output_policy.refresh_candidates:
-        candidate_instruction = (
-            "Suggest at most two non-held ideas that would improve the portfolio. Don't add "
-            "AI-cycle exposure while the direct AI/semi sleeve is at or above its no-add level. "
-            "An idea can be worth watching without meeting the bar to buy today."
-        )
-        candidate_output = (
-            "At most two non-held ideas. For each: role in the portfolio, dated evidence, entry "
-            "condition, main risk, and the holding or cash it would be funded from."
-        )
-    else:
-        candidate_instruction = "No new ideas today; the focus names come first."
-        candidate_output = "Write **No candidate review today**."
-
-    briefing_id = make_briefing_id(
-        as_of,
-        today_snap,
-        {
-            "as_of": as_of.isoformat(),
-            "portfolio_sha256": sha256(portfolio_block.encode("utf-8")).hexdigest(),
-            "policy": _canonical_identity(vars(policy)),
-            "context": context,
-            "manual_supplement": manual_identity,
-            "weights": today_snap,
-            "observations": today_observation,
-            # Technicals and fired rules decide what the reply is validated against.
-            "trim": _canonical_identity(trim),
-            "focus": _canonical_identity(output_policy),
-        },
-    )
+    marginal_block = f"\n**Marginal $10k from SGOV:**\n{marginal_10k}\n"
     prompt = render_prompt_template(
-        briefing_id=briefing_id,
         output_mode=output_policy.mode,
-        candidate_refresh="yes" if output_policy.refresh_candidates else "no",
         research_window=research_window,
         focus_block=focus_block,
         focus_lots_block=focus_lots_block,
         context_block=context_block,
-        continuity_rule=continuity_rule,
         marginal_block=marginal_block,
         as_of_str=as_of_str,
         as_of_tz=as_of.tzname() or "ET",
@@ -1400,28 +1247,11 @@ def build_briefing(
         cluster_soft_cap=policy.cluster_soft_cap_pct,
         risk_off_glide=policy.risk_off_glide_pct,
         broad_members=broad_members,
-        candidate_instruction=candidate_instruction,
-        candidate_output=candidate_output,
     )
     return BriefingBuildResult(
         prompt=prompt.strip() + "\n",
         weights_snapshot=today_snap,
         observation_snapshot=today_observation,
-        meta={
-            "schema_version": 1,
-            "briefing_id": briefing_id,
-            "as_of": as_of.isoformat(),
-            # A frozen copy written with this sidecar: get_portfolio.py re-runs
-            # overwrite portfolio_<date>.txt, and a reply must be checked against
-            # the exact data its prompt showed.
-            "portfolio_file": f"briefing_{briefing_id}_portfolio.txt",
-            "focus_symbols": [symbol for symbol, _reasons in output_policy.focus_reasons],
-            "monitor_symbols": list(output_policy.monitor_symbols),
-            "candidate_refresh_requested": output_policy.refresh_candidates,
-            "manual_supplement": manual_identity,
-            "rule_triggers": [trigger.to_meta() for trigger in trim.triggers],
-            "regime_required": True,
-        },
     )
 
 
@@ -1446,28 +1276,12 @@ def save_briefing_result(
     save_portfolio_block(portfolio_block, as_of=as_of)
     OUT_DIR.mkdir(exist_ok=True)
     date_str = as_of.strftime("%Y-%m-%d")
-    briefing_id = (result.meta or {}).get("briefing_id") or date_str
-    dated = OUT_DIR / f"daily_briefing_prompt_{briefing_id}.md"
-    date_pointer = OUT_DIR / f"daily_briefing_prompt_{date_str}.md"
+    dated = OUT_DIR / f"daily_briefing_prompt_{date_str}.md"
     latest = OUT_DIR / "daily_briefing_prompt_latest.md"
     atomic_write_text(dated, result.prompt)
-    atomic_write_text(date_pointer, result.prompt)
     atomic_write_text(latest, result.prompt)
-    if result.meta and PORTABLE_BEGIN in portfolio_block:
-        BRIEFINGS_DIR.mkdir(exist_ok=True)
-        atomic_write_text(BRIEFINGS_DIR / result.meta["portfolio_file"], portfolio_block + "\n")
-        meta_text = json.dumps(result.meta, indent=2)
-        atomic_write_text(BRIEFINGS_DIR / f"briefing_{briefing_id}.json", meta_text)
-        atomic_write_text(BRIEFINGS_DIR / f"briefing_{date_str}.json", meta_text)
-        atomic_write_text(BRIEFINGS_DIR / "briefing_latest.json", meta_text)
-    save_weights_snapshot(result.weights_snapshot, as_of, BRIEFINGS_DIR, briefing_id)
-    save_observation_snapshot(result.observation_snapshot, as_of, BRIEFINGS_DIR, briefing_id)
-    if (result.meta or {}).get("candidate_refresh_requested"):
-        BRIEFINGS_DIR.mkdir(exist_ok=True)
-        atomic_write_text(
-            BRIEFINGS_DIR / "candidate_refresh_state.json",
-            json.dumps({"last_requested": date_str, "briefing_id": briefing_id}, indent=2),
-        )
+    save_weights_snapshot(result.weights_snapshot, as_of, BRIEFINGS_DIR)
+    save_observation_snapshot(result.observation_snapshot, as_of, BRIEFINGS_DIR)
     return dated, latest
 
 
@@ -1493,33 +1307,11 @@ def main(argv=None) -> int:
         return 2
 
 
-def report_executions(results, as_of: datetime) -> None:
-    """Mark recorded proposals the owner traded, before the prompt reads the history."""
-    accounts_api, _creds = get_accounts_api()
-    try:
-        lines, problems = reconcile_context_file(
-            CONTEXT_PATH, results, as_of, BRIEFINGS_DIR, accounts_api
-        )
-    except (OSError, ValueError) as exc:
-        print(f"Execution check skipped: {exc}", file=sys.stderr)
-        return
-    for problem in problems:
-        print(f"Transactions unavailable, using position changes only: {problem}")
-    for line in lines:
-        print(f"Proposal update: {line}")
-
-
 def _run(args) -> int:
     print("Fetching live E*TRADE portfolio...")
     formatted, grand_total, npos, results, as_of = fetch_portfolio_block(
         verbose=True, allow_partial=args.allow_partial
     )
-    if not any(result.get("error") for result in results):
-        # Keep the structured payload so import_response.py can check a reply
-        # against exact accounts and lots.
-        formatted = format_portable_portfolio_text(formatted, results, as_of)
-
-    report_executions(results, as_of)
     holdings, accounts = consolidate(results, grand_total)
     result = build_briefing(
         holdings, accounts, grand_total, as_of, formatted, results=results,
@@ -1537,7 +1329,7 @@ def _run(args) -> int:
     print(f"Positions:                 {npos}")
     if clipped:
         print(
-            "Clipboard:                 FULL PROMPT copied — paste into your preferred model for analysis"
+            "Clipboard:                 FULL PROMPT copied"
         )
     print("=" * 60)
     return 0
