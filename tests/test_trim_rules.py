@@ -194,6 +194,24 @@ class TriggerTests(TrimRuleTestCase):
                          ("REBALANCE", "AAA", False, 0.0))
         self.assertIn("Selling $10,000 would bring it back to 15%", item.detail)
 
+    def test_share_classes_count_as_one_name(self):
+        rows = [holding("GOOGL", 120_000, 12.0), holding("GOOG", 40_000, 4.0)]
+        results = [account("Roth …2222", "roth", position("GOOG", 400, 100.0))]
+        [item] = self.review(rows, [snap("2026-11-05")], results).triggers
+        self.assertEqual((item.kind, item.scope, item.symbols),
+                         ("REBALANCE", "GOOGL", ("GOOGL", "GOOG")))
+        self.assertIn("GOOGL+GOOG is 16.0%", item.detail)
+        rows[1] = holding("GOOG", 90_000, 9.0)
+        [item] = self.review(rows, [snap("2026-11-05")]).triggers
+        self.assertEqual(item.kind, "HARD_CAP")
+        self.assertAlmostEqual(item.min_sell, 60_000.0)
+        self.assertIn("GOOGL+GOOG", briefing.format_constraint_math(rows, 1_000_000.0, 0.0))
+
+    def test_a_single_share_class_keeps_its_own_ticker(self):
+        [item] = self.review([holding("GOOG", 160_000, 16.0)], [snap("2026-11-05")]).triggers
+        self.assertEqual((item.scope, item.symbols), ("GOOG", ("GOOG",)))
+        self.assertIn("GOOG", active_policy().sleeves["broad_ai_cycle"])
+
     def test_stretched_needs_a_gain_and_a_hit(self):
         rows = [holding("UP", 50_000, 5.0, gain=10_000), holding("DOWN", 50_000, 5.0, gain=-1),
                 holding("CALM", 50_000, 5.0, gain=10_000), holding("TINY", 4_000, 0.4, gain=1)]
@@ -491,6 +509,22 @@ class RuleResponseImportTests(unittest.TestCase):
                 self.assertEqual("hard_cap_exceeded_by_buy" not in errors, allowed)
                 self.assertEqual("hard_cap_exception_used" in self.codes(checks, "WARN"),
                                  allowed)
+
+    def test_buy_limit_counts_every_share_class(self):
+        policy = load_policy()
+        set_active_policy(replace(policy, share_classes={"NEW": "BBB"}, trim_rules=replace(
+            policy.trim_rules, single_name_hard_cap_pct=30.0)))
+        trades = [tir.buy(ticker="NEW", quantity=1, est_price=1.0)]
+        checks, _p, computed = self.validate_with(self.reply(trades), {})
+        weights = computed["weights"]
+        self.assertLess(weights["tickers"]["NEW"]["after"], 1.0)
+        self.assertGreater(weights["issuers_after"]["BBB"], 30.0)
+        self.assertIn("hard_cap_exceeded_by_buy", self.codes(checks, "ERROR"))
+        context = {"limit_exceptions": [
+            {"kind": "HARD_CAP", "scope": "BBB", "approved_until": "2026-09-30"},
+        ]}
+        checks, _p, _c = self.validate_with(self.reply(trades), context)
+        self.assertIn("hard_cap_exception_used", self.codes(checks, "WARN"))
 
     def test_only_validated_answers_start_the_cooldown(self):
         self.fire(min_sell=0.0, kind="STRETCHED")

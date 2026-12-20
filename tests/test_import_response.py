@@ -287,6 +287,26 @@ class ImportResponseTests(unittest.TestCase):
         self.assertFalse(checks.has_error)
         self.assertEqual(self.codes(checks, "WARN"), ["wash_sale_verify"])
 
+    def test_other_share_class_is_a_possible_wash_sale(self):
+        set_active_policy(replace(load_policy(), trim_rules=None, share_classes={"BBB": "AAA"}))
+
+        def recent_bbb(payload):
+            make_loss(payload)
+            payload["accounts"][1]["holdings"][0]["lots"][0]["acquired"] = (
+                "2026-09-01T12:00:00-04:00"
+            )
+
+        self.write_briefing(fixture_text(recent_bbb))
+        checks, _p, _c = self.validate(reply_text([sell(quantity=2)]))
+        self.assertIn("wash_sale_possible", self.codes(checks, "WARN"))
+
+        self.write_briefing(fixture_text(make_loss))
+        checks, _p, _c = self.validate(
+            reply_text([sell(quantity=2), buy("t2", ROTH, "BBB", 1)])
+        )
+        self.assertIn("wash_sale_possible", self.codes(checks, "WARN"))
+        self.assertNotIn("wash_sale_buy_in_proposal", self.codes(checks))
+
     def test_possible_wash_sale_from_recent_lot_in_other_account(self):
         def recent_aaa_in_roth(payload):
             payload["accounts"][1]["holdings"][0]["symbol"] = "AAA"
