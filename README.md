@@ -58,17 +58,9 @@ The daily packet holds only data. The standing instructions tell the model what 
    ETRADE_DEV=false
    ```
 
-4. To turn on the technicals, add a free Tiingo key. The stretched-winner alerts, the Market lines, and the watchlist buy zones need them. Sign up at [tiingo.com](https://www.tiingo.com), copy the API token from your account page, and add it to `.env`:
+4. Optional: copy `portfolio_context.example.json` to `portfolio_context.json` and fill in your owner profile, preferences, and watchlist. See [Keep your profile and research between days](#keep-your-profile-and-research-between-days).
 
-   ```env
-   TIINGO_API_KEY=...
-   ```
-
-   Each live build fetches about 400 days of daily closes per held ticker, plus SPY, QQQ and SMH. It caches them for the day in `briefings/prices/`. From those closes it computes the 50- and 200-day averages, RSI, and the distance from the 52-week high. The key goes in a request header, never in the URL. Without a key, the build still runs. The packet then shows a "Technicals missing" line, and no stretched alert or buy zone appears.
-
-5. Optional: copy `portfolio_context.example.json` to `portfolio_context.json` and fill in your owner profile, preferences, and watchlist. See [Keep your profile and research between days](#keep-your-profile-and-research-between-days).
-
-6. Create your Duet stocks channel, run `.\daily.cmd --full`, and paste the result as the channel's first message. See [Start a new Duet channel](#start-a-new-duet-channel).
+5. Create your Duet stocks channel, run `.\daily.cmd --full`, and paste the result as the channel's first message. See [Start a new Duet channel](#start-a-new-duet-channel).
 
 The scripts pull every active account by default. To pull one account only, set `ETRADE_ACCOUNT_ID_KEY` in `.env`.
 
@@ -81,12 +73,14 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Header | Date, a note on which earlier packet it compares with, and one totals line: E\*TRADE total, cash, direct AI/semi weight and status, broad AI-cycle weight, top-5 weight. |
 | Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
 | Ongoing | Conditions you already know about: a single name above the soft limit, or the direct sleeve above its no-add level. |
-| Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, distance from the 200-day average, RSI, distance from the 52-week high. |
+| Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, the day's price change, and distance from the 52-week high. A dash means the quote is missing or more than four days old. |
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
-| Watchlist in a buy zone | Watchlist names in the buy zone, with their technicals. See [Watch for buy zones](#watch-for-buy-zones). |
-| Market | SPY, QQQ, and SMH technicals, and the portfolio drawdown from its tracked peak. |
+| Watchlist in a buy zone | Watchlist names in the buy zone, with their 52-week high and low and the P/E. See [Watch for buy zones](#watch-for-buy-zones). |
+| Market | SPY, QQQ, and SMH: last price, the day's change, and distance from the 52-week high. Then the portfolio drawdown from its tracked peak. If a quote request fails, one `Quotes unavailable` line gives the reason. |
 | Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
+
+Prices come from E\*TRADE's read-only market quote API, in one request batch per 25 symbols on each live build. The packet uses these quote fields: `lastTrade`, `changeClosePercentage`, `high52`, `low52`, `week52HiDate`, and `pe`. A `pe` of 0, which ETFs report, counts as missing. The build fetches your holdings, SPY, QQQ, SMH, and the watchlist. It writes no price cache.
 
 Alert kinds:
 
@@ -97,12 +91,11 @@ Alert kinds:
 | `gain_lt_soon` | A taxable gain lot of at least `lt_gain_flag_dollars` turns long-term within `lt_soon_days`. The alert says when to sell and the estimated tax saving. |
 | `hard_cap` | A company, with its share classes added together, is at or above `trim_rules.single_name_hard_cap_pct`. Cash and the `broad_index` sleeve are exempt. |
 | `sleeve_ceiling` | The direct AI/semi sleeve is at or above `cluster_soft_cap_pct`. |
-| `stretched` | A holding has an unrealized gain, fresh technicals, and a stretch hit from `trim_rules.stretch`. |
 | `big_move` | A holding moved `big_move_pct` or more since the prior snapshot. |
 | `drawdown` | The portfolio is down from its tracked peak past a step in `drawdown_steps_pct`. Only the deepest crossed step shows. |
 | `position_change` | A quantity or lot changed since the prior snapshot. The data can't tell a trade from a transfer or a split. |
 
-Positions and names under `analyze_market_value_floor` don't raise `stretched`, `big_move`, or `position_change` alerts.
+Positions and names under `analyze_market_value_floor` don't raise `big_move` or `position_change` alerts.
 
 `briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. A key that no longer applies is dropped.
 
@@ -159,15 +152,15 @@ The alert math and the limits in the instructions read `portfolio_policy.json`. 
 | `trim_rules.single_name_hard_cap_pct` | A company at or above this weight raises a `hard_cap` alert. |
 | `cluster_do_not_increase_pct` | Direct AI and semiconductor sleeve: no buys at or above this weight. Shown as an ongoing line. |
 | `cluster_soft_cap_pct` | Direct AI and semiconductor sleeve ceiling. At or above it raises a `sleeve_ceiling` alert. |
-| `analyze_market_value_floor` | Minimum market value for `stretched`, `big_move`, and `position_change` alerts. |
+| `analyze_market_value_floor` | Minimum market value for `big_move` and `position_change` alerts. |
 | `harvest_loss_dollars` | Unrealized loss that counts for `loss_lt_soon` and `year_end_harvest`. Use a negative number. |
 | `lt_soon_days` | Days before a lot turns long-term that the lot alerts start. Default 14. |
 | `big_move_pct` | Price move since the prior snapshot that raises `big_move`. Default 7. |
 | `drawdown_steps_pct` | Drawdown steps from the tracked peak. Default `[10, 20, 30]`. |
-| `buy_zone` | The buy-zone rule for the watchlist: `min_drop_from_high_pct`, `require_below_sma200`, and `rsi_oversold`. See [Watch for buy zones](#watch-for-buy-zones). |
+| `buy_zone` | The buy-zone rule for the watchlist. Its one key, `min_drop_from_high_pct`, defaults to 25. See [Watch for buy zones](#watch-for-buy-zones). |
 | `risk_off_glide_pct` | Direct-sleeve weight the instructions tell the model to work toward in Risk-Off. |
 | `st_gain_flag_dollars`, `lt_gain_flag_dollars` | Taxable short-term and long-term gain flags. `lt_gain_flag_dollars` also sets the `gain_lt_soon` size. |
-| `trim_rules.stretch`, `trim_rules.tax_rates` | Stretch thresholds (RSI, distance above the 50- and 200-day averages) and the estimated tax rates. The rates are estimates, not verified tax figures. |
+| `trim_rules.tax_rates` | The estimated short-term and long-term tax rates. The rates are estimates, not verified tax figures. |
 | `cash_symbols` | Cash equivalents for classification and weights. Names containing `GOVERNMENT` also count. |
 | `sleeves` | Sleeve membership. The direct AI and semiconductor sleeve is a subset of the broad AI-cycle sleeve. |
 | `aliases` | Optional display names, for example `CRWV` shown as CoreWeave. |
@@ -203,16 +196,13 @@ To have the packet flag good companies that have fallen into a value zone, add a
 
 The build uppercases the tickers, drops duplicates (the first entry and its note win), and ignores entries that aren't valid tickers. A name you hold can be on the list too. The packet shows it once, marked `held` with its weight. A name in the `broad_ai_cycle` sleeve is marked `AI-cycle`, so the model can apply the no-add rule.
 
-A name is in the zone when both conditions hold:
+A name is in the zone when its quote is at least `min_drop_from_high_pct` below its 52-week high. The default is 25. Change the key under `buy_zone` in `portfolio_policy.json`. An older policy file that still has `require_below_sma200` or `rsi_oversold` loads, and the build ignores those keys.
 
-- It is at least `min_drop_from_high_pct` below its 52-week high. The default is 25.
-- It is below its 200-day average, when `require_below_sma200` is `true`. The default is `true`.
+Each line shows the drop and the 52-week high with its date, then the 52-week low, the P/E when E\*TRADE reports one, and the last price with its date.
 
-An RSI at or below `rsi_oversold` (default 35) adds `(oversold)` to the line. It doesn't change whether the name is in the zone. Change these three keys under `buy_zone` in `portfolio_policy.json`.
+Each line is marked `NEW` the first day the name is in the zone, then `In the zone since <date>`. The build records the date in `briefings/alert_state.json` under the key `buy_zone:<TICKER>`, and a name that leaves the zone loses its key. A name with no quote, or with a quote more than four days old, never counts as in the zone. The packet lists it under `No price data`.
 
-Each line is marked `NEW` the first day the name is in the zone, then `In the zone since <date>`. The build records the date in `briefings/alert_state.json` under the key `buy_zone:<TICKER>`, and a name that leaves the zone loses its key. A name with no price data, or with a last close more than four days old, never counts as in the zone. The packet lists it under `No price data`.
-
-Each watchlist ticker costs one Tiingo request per day, and a held name that is also on the list costs one request in total. Check Tiingo's free-tier request limits before you add a long list.
+Each batch of 25 symbols is one quote request, so a long watchlist adds little.
 
 ## Include stock-plan shares that the API doesn't return
 
@@ -262,8 +252,8 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | `build_briefing_prompt.py` | Builds the packet from live E\*TRADE data, or renders the standing instructions. |
 | `alerts.py` | Computes alerts and ongoing conditions, and tracks first-seen dates. |
 | `watchlist.py` | Reads the watchlist and finds the names in the buy zone. |
-| `trim_rules.py` | Snapshot-history signals, stretch checks, and the lowest-tax sell order. |
-| `market_data.py` | End-of-day prices from Tiingo and the technicals. |
+| `trim_rules.py` | Snapshot-history signals and the lowest-tax sell order. |
+| `market_data.py` | Quotes from E\*TRADE's market API: last price, day change, 52-week range, and P/E. |
 | `get_portfolio.py` | Portfolio dump with cost, P/L, and ST or LT status. |
 | `etrade_auth.py` | OAuth login and atomic `.env` token update. |
 | `templates/channel_instructions.md` | Standing instructions wording, with `{placeholders}`. |

@@ -56,7 +56,7 @@ from get_portfolio import (
     save_portfolio_block,
     term_from_lot,
 )
-from market_data import MARKET_SYMBOLS, MAX_CLOSE_AGE_DAYS, Technicals, is_stale, load_technicals
+from market_data import MARKET_SYMBOLS, MAX_QUOTE_AGE_DAYS, Quote, fetch_quotes, is_stale
 from portfolio_policy import active_policy, load_policy, set_active_policy
 from trim_rules import load_snapshot_history, portfolio_signal
 from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
@@ -460,26 +460,23 @@ def _held_in(h: dict) -> str:
     return " · ".join(f"{name} {fmt_money(mv)}" for name, mv in parts)
 
 
-def _tech_cells(tech: Technicals | None, today) -> tuple[str, str, str]:
-    """vs 200-day, RSI and distance from the 52-week high; a dash when missing or stale."""
-    if tech is None or is_stale(tech, today):
-        return "—", "—", "—"
-    return (
-        "—" if tech.vs_sma200 is None else f"{tech.vs_sma200:+.0f}%",
-        "—" if tech.rsi14 is None else f"{tech.rsi14:.0f}",
-        f"{tech.from_52w_high:+.0f}%",
-    )
+def _quote_cells(quote: Quote | None, today) -> tuple[str, str]:
+    """Day change and distance from the 52-week high; a dash when missing or stale."""
+    if quote is None or is_stale(quote, today):
+        return "—", "—"
+    day = "—" if quote.change_pct is None else f"{quote.change_pct:+.1f}%"
+    return day, f"{quote.from_52w_high:+.0f}%"
 
 
 def format_holdings_table(
     holdings: list[dict],
     results,
     as_of: datetime,
-    technicals: dict[str, Technicals] | None = None,
+    quotes: dict[str, Quote] | None = None,
 ) -> str:
-    """One row per ticker: weight, value, P/L, account split, taxable gain by term, technicals."""
+    """One row per ticker: weight, value, P/L, account split, taxable gain by term, quote."""
     gains = taxable_gain_by_term(results, as_of)
-    technicals = technicals or {}
+    quotes = quotes or {}
     rows = []
     for h in holdings:
         symbol = h["symbol"]
@@ -500,16 +497,16 @@ def format_holdings_table(
             if term["unk_mv"] >= 1:
                 parts.append(f"term unknown on {fmt_money(term['unk_mv'])} of value")
             taxable = " · ".join(parts) or "≈ $0"
-        vs200, rsi, from_high = _tech_cells(technicals.get(symbol), as_of.date())
+        day, from_high = _quote_cells(quotes.get(symbol), as_of.date())
         rows.append(
             f"| {symbol}{alias} | {fmt_weight(h['weight'])} | {fmt_money(h['market_value'])} | "
-            f"{pl} | {_held_in(h)} | {taxable} | {vs200} | {rsi} | {from_high} |"
+            f"{pl} | {_held_in(h)} | {taxable} | {day} | {from_high} |"
         )
     if not rows:
         return "_No non-cash holdings._"
     return (
-        "| Ticker | Weight | Value | P/L | Held in | Taxable gain by term | vs 200d | RSI | From high |\n"
-        "|---|---:|---:|---:|---|---|---:|---:|---:|\n" + "\n".join(rows)
+        "| Ticker | Weight | Value | P/L | Held in | Taxable gain by term | Day | From high |\n"
+        "|---|---:|---:|---:|---|---|---:|---:|\n" + "\n".join(rows)
     )
 
 
@@ -657,29 +654,31 @@ def format_cash_by_account(results) -> str:
     return "\n".join(lines) or "_No cash or cash equivalents in the API accounts._"
 
 
-def _pct(value: float | None) -> str:
-    return "—" if value is None else f"{value:+.1f}%"
+MAX_PROBLEMS_SHOWN = 4
 
 
-def format_market(technicals: dict[str, Technicals], problems, history, as_of: datetime) -> str:
+def format_market(quotes: dict[str, Quote], problems, history, as_of: datetime) -> str:
     lines = []
     for symbol in MARKET_SYMBOLS:
-        tech = technicals.get(symbol)
-        if tech is None:
+        quote = quotes.get(symbol)
+        if quote is None:
             continue
-        rsi = "—" if tech.rsi14 is None else f"{tech.rsi14:.0f}"
-        stale = f" Stale: the close is more than {MAX_CLOSE_AGE_DAYS} days old." if is_stale(
-            tech, as_of.date()
+        parts = [f"${quote.last:,.2f}"]
+        if quote.change_pct is not None:
+            parts.append(f"{quote.change_pct:+.1f}% on the day")
+        high = f"${quote.high52:,.2f}"
+        if quote.high52_date:
+            high += f" on {quote.high52_date.isoformat()}"
+        parts.append(f"{quote.from_52w_high:+.1f}% from its 52-week high ({high})")
+        stale = f" Stale: the quote is more than {MAX_QUOTE_AGE_DAYS} days old." if is_stale(
+            quote, as_of.date()
         ) else ""
-        lines.append(
-            f"- **{symbol}:** {_pct(tech.vs_sma50)} vs 50d, {_pct(tech.vs_sma200)} vs 200d, "
-            f"RSI {rsi}, {_pct(tech.from_52w_high)} from high, 1m {_pct(tech.ret_1m)}, "
-            f"3m {_pct(tech.ret_3m)} (close {tech.last_date}).{stale}"
-        )
+        lines.append(f"- **{symbol}:** {', '.join(parts)}.{stale}")
     if not lines or problems:
-        lines.append(
-            "- Technicals missing: " + ("; ".join(problems) if problems else "none loaded") + "."
-        )
+        shown = list(problems[:MAX_PROBLEMS_SHOWN])
+        if len(problems) > MAX_PROBLEMS_SHOWN:
+            shown.append(f"{len(problems) - MAX_PROBLEMS_SHOWN} more")
+        lines.append("- Quotes unavailable: " + ("; ".join(shown) if shown else "none loaded") + ".")
     signal = portfolio_signal(history)
     if signal is not None:
         lines.append(
@@ -698,6 +697,8 @@ def build_briefing(
     portfolio_block: str,
     results=None,
     live_build: bool = False,
+    quotes: dict[str, Quote] | None = None,
+    quote_problems=(),
 ) -> BriefingBuildResult:
     policy = active_policy()
     manual = load_manual_holdings()
@@ -743,18 +744,23 @@ def build_briefing(
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
     watch_entries = parse_watchlist(load_portfolio_context()[0])
-    technicals, technicals_problems = load_technicals(
-        [h["symbol"] for h in holdings] + [entry.symbol for entry in watch_entries],
-        as_of.date(), BRIEFINGS_DIR / "prices", fetch=live_build,
-    )
+    quote_problems = list(quote_problems)
+    if quotes is None:
+        quotes = {}
+        if live_build:
+            quotes, quote_problems = fetch_quotes(
+                [h["symbol"] for h in holdings]
+                + list(MARKET_SYMBOLS)
+                + [entry.symbol for entry in watch_entries]
+            )
     history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
     found = compute_alerts(
-        holdings, results, as_of, technicals, history, prior_snap, today_observation,
+        holdings, results, as_of, history, prior_snap, today_observation,
         prior_observation,
     )
     saved_state = load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME)
     first_seen = track_first_seen(found, saved_state, as_of.date())
-    zone = evaluate_watchlist(watch_entries, technicals, as_of.date())
+    zone = evaluate_watchlist(watch_entries, quotes, as_of.date())
     for key in zone.keys():
         first_seen[key] = saved_state.get(key, as_of.date().isoformat())
 
@@ -785,7 +791,7 @@ def build_briefing(
             "Ongoing", format_ongoing(found, first_seen, as_of.date().isoformat())
         ),
         holdings_section=_section(
-            "Holdings", format_holdings_table(holdings, results, as_of, technicals)
+            "Holdings", format_holdings_table(holdings, results, as_of, quotes)
         ),
         alert_lots_section=_section(
             "Lots behind today's alerts",
@@ -797,7 +803,7 @@ def build_briefing(
             format_watchlist(zone, holdings, first_seen, as_of.date()),
         ),
         market_section=_section(
-            "Market", format_market(technicals, technicals_problems, history, as_of)
+            "Market", format_market(quotes, quote_problems, history, as_of)
         ),
         stock_plan_section=_section("Stock plan (outside the API accounts)", stock_plan),
     )
@@ -856,7 +862,7 @@ def main(argv=None) -> int:
     mode.add_argument(
         "--instructions",
         action="store_true",
-        help="Print the standing channel instructions. Makes no E*TRADE or Tiingo call.",
+        help="Print the standing channel instructions. Makes no E*TRADE call.",
     )
     mode.add_argument(
         "--full",

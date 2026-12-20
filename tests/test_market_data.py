@@ -1,112 +1,128 @@
-"""Tiingo prices and technicals, with no network access."""
+"""E*TRADE quotes: parsing, batching and failure handling, with no network access."""
 
-import json
-import os
-import tempfile
 import unittest
-import urllib.error
-from datetime import date
-from pathlib import Path
-from unittest.mock import patch
+from datetime import date, datetime
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 import market_data as md
 
+ET = ZoneInfo("America/New_York")
 TODAY = date(2026, 11, 5)
+EPOCH_HIGH = 1_770_000_000  # 2026-02-02 in US Eastern
+EPOCH_NOW = 1_793_000_000  # 2026-10-26 in US Eastern
 
 
-def rows(closes):
-    return [{"date": f"2025-01-{i % 28 + 1:02d}T00:00:00.000Z", "close": c * 2, "adjClose": c}
-            for i, c in enumerate(closes)]
+def item(symbol, last=84.0, high=123.45, pe=18.2, change=1.48, low=80.0, when=EPOCH_NOW):
+    return {
+        "Product": {"symbol": symbol, "securityType": "EQ"},
+        "dateTime": "19:59:58 EST 12-17-2026",
+        "dateTimeUTC": when,
+        "All": {
+            "lastTrade": last, "previousClose": 82.8, "changeClosePercentage": change,
+            "high52": high, "low52": low, "week52HiDate": EPOCH_HIGH,
+            "week52LowDate": EPOCH_HIGH, "pe": pe, "eps": 4.6,
+        },
+    }
 
 
-class FakeResponse:
-    def __init__(self, payload):
-        self.payload = json.dumps(payload).encode("utf-8")
-
-    def read(self):
-        return self.payload
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
+def response(*items, messages=None):
+    body = {"QuoteData": list(items)}
+    if messages:
+        body["Messages"] = {"Message": [{"description": m, "code": 1002, "type": "WARN"}
+                                        for m in messages]}
+    return {"QuoteResponse": body}
 
 
-class IndicatorTests(unittest.TestCase):
-    def test_sma_and_rsi_edges(self):
-        self.assertIsNone(md.sma([1.0] * 49, 50))
-        self.assertEqual(md.sma([1.0] * 50 + [3.0] * 50, 50), 3.0)
-        self.assertIsNone(md.rsi([1.0] * 14))
-        self.assertEqual(md.rsi([float(i) for i in range(30)]), 100.0)
-        self.assertEqual(md.rsi([float(30 - i) for i in range(30)]), 0.0)
-        alternating = [100.0 + (i % 2) for i in range(60)]
-        self.assertAlmostEqual(md.rsi(alternating), 50.0, delta=2.0)
-
-    def test_technicals_from_a_series(self):
-        closes = [100.0] * 200 + [150.0] * 50 + [120.0]
-        series = [(f"d{i}", c) for i, c in enumerate(closes)]
-        t = md.technicals("AAA", series)
-        self.assertEqual(t.last_date, "d250")
-        self.assertAlmostEqual(t.from_52w_high, -20.0)
-        self.assertAlmostEqual(t.vs_sma50, (120 / ((150 * 49 + 120) / 50) - 1) * 100)
-        self.assertAlmostEqual(t.ret_1m, -20.0)
-        self.assertIsNone(md.technicals("AAA", []))
-        short = md.technicals("AAA", series[:30])
-        self.assertIsNone(short.vs_sma50)
-        self.assertIsNone(short.ret_3m)
+def api_returning(*replies):
+    api = Mock()
+    api.get_quote.side_effect = list(replies)
+    return api
 
 
-class LoadTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.prices = Path(directory.name) / "prices"
-        env = patch.dict(os.environ, {"TIINGO_API_KEY": "secret-key"})
-        env.start()
-        self.addCleanup(env.stop)
+class ParseTests(unittest.TestCase):
+    def test_multi_symbol_response(self):
+        api = api_returning(response(item("AAA"), item("BBB", pe=0, last=100.0, high=125.0)))
+        quotes, problems = md.fetch_quotes(["AAA", "BBB"], api)
+        self.assertEqual(problems, [])
+        a, b = quotes["AAA"], quotes["BBB"]
+        self.assertEqual((a.last, a.change_pct, a.high52, a.low52, a.pe),
+                         (84.0, 1.48, 123.45, 80.0, 18.2))
+        self.assertAlmostEqual(a.from_52w_high, (84.0 / 123.45 - 1) * 100)
+        self.assertIsNone(b.pe)  # 0 means missing, as for an ETF
+        self.assertAlmostEqual(b.from_52w_high, -20.0)
+        self.assertEqual(a.high52_date, datetime.fromtimestamp(EPOCH_HIGH, tz=ET).date())
+        self.assertEqual(a.as_of, datetime.fromtimestamp(EPOCH_NOW, tz=ET))
+        api.get_quote.assert_called_once_with(["AAA", "BBB"], detail_flag="all", resp_format="json")
 
-    def test_fetch_uses_header_auth_adjusted_closes_and_caches(self):
-        seen = []
+    def test_single_quote_dict_and_missing_optional_fields(self):
+        bare = item("AAA")
+        for key in ("pe", "low52", "week52HiDate", "changeClosePercentage"):
+            del bare["All"][key]
+        quotes, problems = md.fetch_quotes(["AAA"], api_returning(
+            {"QuoteResponse": {"QuoteData": bare}}))
+        quote = quotes["AAA"]
+        self.assertEqual(problems, [])
+        self.assertEqual((quote.pe, quote.low52, quote.high52_date, quote.change_pct),
+                         (None, None, None, None))
 
-        def fake_urlopen(request, timeout):
-            seen.append(request)
-            return FakeResponse(rows([10.0, 11.0, 12.0]))
+    def test_bad_symbol_message_becomes_a_problem(self):
+        api = api_returning(response(item("AAA"), messages=["Invalid symbol ZZZZ"]))
+        quotes, problems = md.fetch_quotes(["AAA", "ZZZZ"], api)
+        self.assertEqual(list(quotes), ["AAA"])
+        self.assertEqual(problems, ["E*TRADE: Invalid symbol ZZZZ"])
 
-        with patch.object(md.urllib.request, "urlopen", side_effect=fake_urlopen):
-            out, problems = md.load_technicals(["BRK.B", "CASH", "AAA 100C"], TODAY,
-                                               self.prices, fetch=True)
-            self.assertEqual(problems, [])
-            self.assertEqual(sorted(out), ["BRK.B", "QQQ", "SMH", "SPY"])
-            self.assertEqual(out["SPY"].last_close, 12.0)
-            urls = [r.full_url for r in seen]
-            self.assertTrue(any("/daily/brk-b/prices?startDate=2025-10-01" in u for u in urls))
-            self.assertTrue(all("secret-key" not in u for u in urls))
-            self.assertEqual(seen[0].get_header("Authorization"), "Token secret-key")
-            again, _ = md.load_technicals(["BRK.B"], TODAY, self.prices, fetch=True)
-        self.assertEqual(len(seen), 4)
-        self.assertEqual(sorted(again), ["BRK.B", "QQQ", "SMH", "SPY"])
+    def test_missing_symbol_without_message_and_unusable_quote(self):
+        broken = item("BBB", last=0)
+        quotes, problems = md.fetch_quotes(["AAA", "BBB"], api_returning(response(broken)))
+        self.assertEqual(quotes, {})
+        self.assertEqual(problems, ["AAA: no quote", "BBB: no quote"])
 
-    def test_http_error_is_reported_not_raised(self):
-        error = urllib.error.HTTPError("u", 429, "Too Many", {}, None)
-        with patch.object(md.urllib.request, "urlopen", side_effect=error):
-            out, problems = md.load_technicals(["AAA"], TODAY, self.prices, fetch=True)
-        self.assertEqual(out, {})
-        self.assertIn("AAA: 429", problems)
 
-    def test_missing_key_and_offline_use_the_cache(self):
-        self.prices.mkdir()
-        cached = {"fetched": "2026-11-01", "closes": [["2026-10-31", 5.0]]}
-        (self.prices / "SPY.json").write_text(json.dumps(cached))
-        with patch.dict(os.environ, {"TIINGO_API_KEY": ""}), \
-                patch.object(md.urllib.request, "urlopen") as urlopen:
-            out, problems = md.load_technicals([], TODAY, self.prices, fetch=True)
-            urlopen.assert_not_called()
-        self.assertEqual(list(out), ["SPY"])
-        self.assertEqual(problems, ["TIINGO_API_KEY is not set in .env"])
-        out, problems = md.load_technicals([], TODAY, Path(self.prices.parent / "none"),
-                                           fetch=False)
-        self.assertEqual((out, problems), ({}, ["no cached prices (offline build)"]))
+class FetchTests(unittest.TestCase):
+    def test_batches_of_25(self):
+        symbols = [f"S{i:02d}" for i in range(60)]
+
+        def reply(batch, **_kwargs):
+            return response(*(item(s) for s in batch))
+
+        api = Mock()
+        api.get_quote.side_effect = reply
+        quotes, problems = md.fetch_quotes(symbols, api)
+        self.assertEqual([len(c.args[0]) for c in api.get_quote.call_args_list], [25, 25, 10])
+        self.assertEqual((len(quotes), problems), (60, []))
+
+    def test_failed_batch_is_a_problem_and_other_batches_still_load(self):
+        symbols = [f"S{i:02d}" for i in range(30)]
+        api = Mock()
+        api.get_quote.side_effect = [RuntimeError("secret-token-text"),
+                                     response(item("S25"), item("S26"), item("S27"),
+                                              item("S28"), item("S29"))]
+        quotes, problems = md.fetch_quotes(symbols, api)
+        self.assertEqual(sorted(quotes), ["S25", "S26", "S27", "S28", "S29"])
+        self.assertEqual(problems, ["S00 to S24: RuntimeError"])
+
+    def test_cash_and_spaced_symbols_are_skipped_and_duplicates_merged(self):
+        api = api_returning(response(item("AAA")))
+        quotes, _ = md.fetch_quotes(["aaa", "AAA", "CASH", "SGOV", "AAA 261218C00100000", ""], api)
+        api.get_quote.assert_called_once_with(["AAA"], detail_flag="all", resp_format="json")
+        self.assertEqual(list(quotes), ["AAA"])
+        api = Mock()
+        self.assertEqual(md.fetch_quotes(["CASH", "XYZ 1"], api), ({}, []))
+        api.get_quote.assert_not_called()
+
+    def test_client_failure_is_reported_not_raised(self):
+        with patch.object(md, "get_market_api", side_effect=RuntimeError("no keys")):
+            quotes, problems = md.fetch_quotes(["AAA"])
+        self.assertEqual((quotes, problems), ({}, ["quote client: RuntimeError"]))
+
+
+class StaleTests(unittest.TestCase):
+    def test_four_day_rule(self):
+        quote = md.Quote("AAA", 1.0, None, 2.0, None, None, None,
+                         datetime(2026, 11, 1, 16, tzinfo=ET))
+        self.assertFalse(md.is_stale(quote, date(2026, 11, 5)))
+        self.assertTrue(md.is_stale(quote, date(2026, 11, 6)))
 
 
 if __name__ == "__main__":

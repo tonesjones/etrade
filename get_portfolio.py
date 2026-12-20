@@ -1065,14 +1065,19 @@ def parse_snps_quote(response: dict) -> tuple[float, datetime]:
     raise PortfolioDataError("E*TRADE quote omitted a positive SNPS price or valid timestamp")
 
 
-def fetch_snps_quote() -> tuple[float, datetime]:
-    """READ: fetch a timestamped SNPS quote without constructing an order client."""
+def get_market_api():
+    """READ: a quote client, built without constructing an order client."""
     c = _credentials()
     check_auth_date()
-    market_api = pyetrade.ETradeMarket(
+    return pyetrade.ETradeMarket(
         c["consumer_key"], c["consumer_secret"], c["access_token"],
         c["access_token_secret"], dev=c["dev"],
     )
+
+
+def fetch_snps_quote() -> tuple[float, datetime]:
+    """READ: fetch a timestamped SNPS quote without constructing an order client."""
+    market_api = get_market_api()
     response = _retry_read(lambda: market_api.get_quote(["SNPS"], resp_format="json"))
     return parse_snps_quote(response)
 

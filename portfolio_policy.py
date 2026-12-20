@@ -15,9 +15,6 @@ class TrimRules:
     """Owner-set hard limits and review thresholds for the briefing."""
 
     single_name_hard_cap_pct: float
-    stretch_rsi: float
-    stretch_above_sma50_pct: float
-    stretch_above_sma200_pct: float
     short_term_tax_rate: float
     long_term_tax_rate: float
 
@@ -39,17 +36,11 @@ def load_trim_rules(raw: dict | None) -> TrimRules | None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("trim_rules must be an object")
-    stretch = raw.get("stretch")
-    if not isinstance(stretch, dict):
-        raise ValueError("trim_rules.stretch must be an object")
     tax = raw.get("tax_rates")
     if not isinstance(tax, dict):
         raise ValueError("trim_rules.tax_rates must be an object")
     return TrimRules(
         single_name_hard_cap_pct=_positive(raw, "single_name_hard_cap_pct", upper=100),
-        stretch_rsi=_positive(stretch, "rsi", upper=100),
-        stretch_above_sma50_pct=_positive(stretch, "above_sma50_pct"),
-        stretch_above_sma200_pct=_positive(stretch, "above_sma200_pct"),
         short_term_tax_rate=_positive(tax, "short_term", upper=1),
         long_term_tax_rate=_positive(tax, "long_term", upper=1),
     )
@@ -60,27 +51,18 @@ class BuyZone:
     """When a watchlist name counts as being in a value buy zone."""
 
     min_drop_from_high_pct: float = 25.0
-    require_below_sma200: bool = True
-    rsi_oversold: float = 35.0
 
 
 def load_buy_zone(raw) -> BuyZone:
+    """Unknown keys, such as the old ``rsi_oversold``, are ignored."""
     if raw is None:
         return BuyZone()
     if not isinstance(raw, dict):
         raise ValueError("buy_zone must be an object")
-    defaults = BuyZone()
-    values = {}
-    for key in ("min_drop_from_high_pct", "rsi_oversold"):
-        value = raw.get(key, getattr(defaults, key))
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not 0 < value <= 100:
-            raise ValueError(f"buy_zone.{key} must be a number above 0 and at most 100")
-        values[key] = float(value)
-    below = raw.get("require_below_sma200", defaults.require_below_sma200)
-    if not isinstance(below, bool):
-        raise ValueError("buy_zone.require_below_sma200 must be true or false")
-    return BuyZone(values["min_drop_from_high_pct"], below, values["rsi_oversold"])
+    value = raw.get("min_drop_from_high_pct", BuyZone().min_drop_from_high_pct)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 100:
+        raise ValueError("buy_zone.min_drop_from_high_pct must be a number above 0 and at most 100")
+    return BuyZone(float(value))
 
 
 @dataclass(frozen=True)

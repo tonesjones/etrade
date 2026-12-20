@@ -2,6 +2,22 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-19: Prices from E*TRADE instead of Tiingo
+
+The packet's price context now comes from E*TRADE's read-only quote API, which the build already used for the SNPS quote. You no longer need a `TIINGO_API_KEY`.
+
+### Changed
+
+- The holdings table shows the day's change and the distance from the 52-week high. It no longer shows the 200-day average or RSI.
+- The Market section shows the last price, the day's change, and the distance from the 52-week high for SPY, QQQ, and SMH. A failed quote request gives one `Quotes unavailable` line, and the build continues.
+- A watchlist name is in the buy zone when it is at least `buy_zone.min_drop_from_high_pct` below its 52-week high. The line adds the 52-week low and the P/E.
+
+### Removed
+
+- Tiingo, `TIINGO_API_KEY`, and the `briefings/prices/` cache. You can delete that folder.
+- The `stretched` alert and the `trim_rules.stretch` policy key.
+- The policy keys `buy_zone.require_below_sma200` and `buy_zone.rsi_oversold`. A policy file that still has them loads, and the build ignores them.
+
 ## 2026-12-19: Daily packet for the Duet stocks channel
 
 The daily routine is now: run `.\daily.cmd`, paste the packet into your Duet stocks channel, and read the reply there. The script decides what needs attention, and the model researches only that.

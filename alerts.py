@@ -1,10 +1,10 @@
 """Alerts and ongoing conditions for the daily packet.
 
 The script decides what deserves attention; the model researches only that.
-``compute_alerts`` turns the day's holdings, lots, technicals and snapshots into
+``compute_alerts`` turns the day's holdings, lots and snapshots into
 alerts (things to act on or look at today) and ongoing conditions (known soft
 breaches). ``briefings/alert_state.json`` records when each key was first seen so
-the packet can mark an alert NEW or ongoing. Nothing here calls E*TRADE or Tiingo.
+the packet can mark an alert NEW or ongoing. Nothing here calls E*TRADE.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from get_portfolio import (
     is_cash_symbol,
     long_term_date,
 )
-from market_data import Technicals, is_stale
 from portfolio_policy import active_policy, combine_share_classes
 from trim_rules import (
     Leg,
@@ -33,14 +32,12 @@ from trim_rules import (
     portfolio_signal,
     price_series,
     sleeve_breach_streak,
-    stretch_hits,
 )
 
 SLEEVE = "direct_ai_semi"
 KIND_ORDER = (
     "hard_cap",
     "sleeve_ceiling",
-    "stretched",
     "drawdown",
     "big_move",
     "position_change",
@@ -207,30 +204,6 @@ def _concentration(holdings, history) -> tuple[list[Alert], list[Alert]]:
     return alerts, conditions
 
 
-def _stretched(holdings, technicals: dict[str, Technicals], as_of: datetime) -> list[Alert]:
-    policy = active_policy()
-    rules = policy.trim_rules
-    if rules is None:
-        return []
-    eligible = {symbol for row in _companies(holdings) for symbol in row["symbols"]}
-    alerts = []
-    for h in holdings:
-        symbol = h["symbol"]
-        tech = technicals.get(symbol)
-        if symbol not in eligible or tech is None or is_stale(tech, as_of.date()):
-            continue
-        hits = stretch_hits(tech, rules)
-        gain = h.get("total_gain") or 0.0
-        if hits and gain > 0 and h["market_value"] >= policy.analyze_market_value_floor:
-            alerts.append(Alert(
-                f"stretched:{symbol}", "stretched", symbol,
-                f"{symbol} looks stretched, with an unrealized gain of "
-                f"{fmt_signed_money(gain)}: {'; '.join(hits)}.",
-                True, (symbol,),
-            ))
-    return alerts
-
-
 def _big_moves(holdings, history, prior_snap, as_of: datetime) -> list[Alert]:
     policy = active_policy()
     prior_rows = {row.get("symbol"): row for row in (prior_snap or {}).get("holdings") or []}
@@ -299,7 +272,6 @@ def compute_alerts(
     holdings: list[dict],
     results,
     as_of: datetime,
-    technicals: dict[str, Technicals],
     history: list[dict],
     prior_snap: dict | None,
     today_obs: dict | None,
@@ -307,7 +279,6 @@ def compute_alerts(
 ) -> AlertSet:
     """Alerts and ongoing conditions for today. ``history`` ends with today's snapshot."""
     alerts, conditions = _concentration(holdings, history)
-    alerts += _stretched(holdings, technicals, as_of)
     alerts += _big_moves(holdings, history, prior_snap, as_of)
     alerts += _drawdown(history)
     alerts += _position_changes(today_obs, prior_obs)

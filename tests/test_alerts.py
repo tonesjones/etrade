@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 import alerts
 import build_briefing_prompt as briefing
-from market_data import Technicals
 from portfolio_policy import active_policy, load_policy, set_active_policy
 
 ET = ZoneInfo("America/New_York")
@@ -57,10 +56,6 @@ def snap(day, total=1_000_000.0, cluster=10.0, **prices):
     }
 
 
-def tech(rsi=50.0, vs50=0.0, vs200=0.0, last="2026-11-04"):
-    return Technicals("X", 100.0, last, vs50, vs200, rsi, -5.0, 1.0, 2.0)
-
-
 class AlertTestCase(unittest.TestCase):
     def setUp(self):
         previous = set_active_policy(load_policy())
@@ -69,11 +64,11 @@ class AlertTestCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    def compute(self, holdings=(), results=(), as_of=NOV, technicals=None, history=None,
+    def compute(self, holdings=(), results=(), as_of=NOV, history=None,
                 prior=None, today_obs=None, prior_obs=None):
         history = history if history is not None else [snap(as_of.date().isoformat())]
         return alerts.compute_alerts(
-            list(holdings), list(results), as_of, technicals or {}, history, prior,
+            list(holdings), list(results), as_of, history, prior,
             today_obs, prior_obs,
         )
 
@@ -183,8 +178,7 @@ class ConcentrationAlertTests(AlertTestCase):
 
     def test_without_trim_rules_there_is_no_hard_cap_or_stretch_alert(self):
         set_active_policy(replace(active_policy(), trim_rules=None))
-        found = self.compute([holding("AAA", 300_000, 30.0, gain=5_000.0)],
-                             technicals={"AAA": tech(rsi=90)})
+        found = self.compute([holding("AAA", 300_000, 30.0, gain=5_000.0)])
         self.assertEqual(found.alerts, ())
         self.assertEqual([c.kind for c in found.conditions], ["soft_cap"])
 
@@ -209,22 +203,10 @@ class ConcentrationAlertTests(AlertTestCase):
 
 
 class SignalAlertTests(AlertTestCase):
-    def test_stretched_needs_a_gain_a_fresh_hit_and_size(self):
-        rows = [
-            holding("UP", 50_000, 5.0, gain=10_000), holding("DOWN", 50_000, 5.0, gain=-1),
-            holding("CALM", 50_000, 5.0, gain=10_000), holding("OLD", 50_000, 5.0, gain=10_000),
-            holding("TINY", 4_000, 0.4, gain=100), holding("SGOV", 50_000, 5.0, gain=10_000),
-        ]
-        technicals = {
-            "UP": tech(rsi=75, vs200=45), "DOWN": tech(rsi=80),
-            "CALM": tech(rsi=69.9, vs50=19.9, vs200=39.9), "TINY": tech(rsi=90),
-            "OLD": tech(rsi=90, last="2026-10-30"), "SGOV": tech(rsi=90),
-        }
-        [alert] = self.compute(rows, technicals=technicals).alerts
-        self.assertEqual((alert.kind, alert.symbol, alert.sell_candidate),
-                         ("stretched", "UP", True))
-        self.assertIn("RSI 75 (≥ 70)", alert.text)
-        self.assertIn("+45% vs 200-day (≥ 40%)", alert.text)
+    def test_there_is_no_stretched_alert_kind(self):
+        self.assertNotIn("stretched", alerts.KIND_ORDER)
+        found = self.compute([holding("UP", 50_000, 5.0, gain=10_000)])
+        self.assertEqual(found.alerts, ())
 
     def test_big_move_uses_the_prior_snapshot_price(self):
         prior = snap("2026-11-04", AAA=100.0, BBB=100.0, CCC=100.0)
