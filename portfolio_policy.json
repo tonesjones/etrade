@@ -8,6 +8,7 @@
   "lt_soon_days": 14,
   "big_move_pct": 7.0,
   "drawdown_steps_pct": [10, 20, 30],
+  "buy_zone": {"min_drop_from_high_pct": 25.0, "require_below_sma200": true, "rsi_oversold": 35.0},
   "risk_off_glide_pct": 35.0,
   "st_gain_flag_dollars": 500.0,
   "lt_gain_flag_dollars": 2000.0,

@@ -56,6 +56,34 @@ def load_trim_rules(raw: dict | None) -> TrimRules | None:
 
 
 @dataclass(frozen=True)
+class BuyZone:
+    """When a watchlist name counts as being in a value buy zone."""
+
+    min_drop_from_high_pct: float = 25.0
+    require_below_sma200: bool = True
+    rsi_oversold: float = 35.0
+
+
+def load_buy_zone(raw) -> BuyZone:
+    if raw is None:
+        return BuyZone()
+    if not isinstance(raw, dict):
+        raise ValueError("buy_zone must be an object")
+    defaults = BuyZone()
+    values = {}
+    for key in ("min_drop_from_high_pct", "rsi_oversold"):
+        value = raw.get(key, getattr(defaults, key))
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not 0 < value <= 100:
+            raise ValueError(f"buy_zone.{key} must be a number above 0 and at most 100")
+        values[key] = float(value)
+    below = raw.get("require_below_sma200", defaults.require_below_sma200)
+    if not isinstance(below, bool):
+        raise ValueError("buy_zone.require_below_sma200 must be true or false")
+    return BuyZone(values["min_drop_from_high_pct"], below, values["rsi_oversold"])
+
+
+@dataclass(frozen=True)
 class PortfolioPolicy:
     schema_version: int
     single_name_cap_pct: float
@@ -73,6 +101,7 @@ class PortfolioPolicy:
     big_move_pct: float = 7.0
     drawdown_steps_pct: tuple[float, ...] = (10.0, 20.0, 30.0)
     trim_rules: TrimRules | None = None
+    buy_zone: BuyZone = field(default_factory=BuyZone)
     share_classes: dict[str, str] = field(default_factory=dict)
 
     def issuer_of(self, symbol: str) -> str:
@@ -142,6 +171,7 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
         big_move_pct=float(big_move_pct),
         drawdown_steps_pct=tuple(sorted(float(x) for x in steps)),
         trim_rules=load_trim_rules(raw.get("trim_rules")),
+        buy_zone=load_buy_zone(raw.get("buy_zone")),
         share_classes={
             str(k).upper(): str(v).upper() for k, v in (raw.get("share_classes") or {}).items()
         },

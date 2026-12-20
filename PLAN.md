@@ -100,8 +100,18 @@ Done when:
 ## Status
 
 - 2026-12-19: PR 1 built on `feat/duet-packet-1-drop-import`. The reply loop is removed.
-- 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Items 0, 3, and 4 are open.
+- 2026-12-19: Item 2 built on `feat/duet-packet-2-alerts`. `alerts.py`, the two templates, `--instructions` and `--full`, and the new policy keys (`lt_soon_days`, `big_move_pct`, `drawdown_steps_pct`; `harvest_loss_dollars` is now -1000) are in. The focus and monitor lists, the `$10k` table, and `templates/briefing_prompt.md` are gone. Items 0 and 4 are open.
+- 2026-12-19: Item 3 built on `feat/duet-packet-3-watchlist`. `watchlist.py`, the `watchlist` list in `portfolio_context.json`, the `buy_zone` policy key, and the packet section are in, with first-seen dates under `buy_zone:<TICKER>` in `alert_state.json`.
+- 2026-12-19: Item 4's skill is in PR #16, which is independent of the stack. Its live refresh is still to do.
+- Open PRs: #13 (item 1), stacked #14 (item 2) and stacked #15 (item 3). Squash-merge them in that order, each without `--delete-branch`. Then retarget the next PR to `master` and run `git rebase --onto origin/master <old-base> <branch>`.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
+
+## Next
+
+- Owner: add `TIINGO_API_KEY` to `.env` (item 0). Without it, the stretched-winner alerts, the market lines and the buy zones stay empty.
+- Owner: add a `watchlist` to `portfolio_context.json`.
+- Owner: run the first live check below, then merge the stack.
+- With the owner logged in to E*TRADE in Chrome: run `refresh-stock-plan` once and record the menu path in its Gotchas.
 
 ## Open decisions
 
