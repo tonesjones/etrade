@@ -27,6 +27,15 @@ from alerts import (
     sell_legs,
     track_first_seen,
 )
+from band_bx import (
+    EMPTY_STATE,
+    BandState,
+    format_band_bx,
+    load_band_state,
+    next_state,
+    read_symbol,
+    save_band_state,
+)
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
 from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tests
     load_prior_observation,
@@ -58,6 +67,7 @@ from get_portfolio import (
 )
 from market_data import MARKET_SYMBOLS, MAX_QUOTE_AGE_DAYS, Quote, fetch_quotes, is_stale
 from portfolio_policy import active_policy, load_policy, set_active_policy
+from price_history import fetch_history, fetch_sectors
 from trim_rules import load_snapshot_history, portfolio_signal
 from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
 
@@ -69,6 +79,7 @@ MANUAL_HOLDINGS_PATH = PROJECT_ROOT / "docs" / "manual-stock-plan-holdings.md"
 PACKET_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "daily_packet.md"
 INSTRUCTIONS_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "channel_instructions.md"
 ALERT_STATE_NAME = "alert_state.json"
+BAND_STATE_NAME = "band_bx_state.json"
 FULL_SEPARATOR = "\n\n---\n\n"
 
 
@@ -78,6 +89,7 @@ class BriefingBuildResult:
     weights_snapshot: dict
     observation_snapshot: dict
     first_seen: dict
+    band_state: BandState = EMPTY_STATE
 
 
 def load_portfolio_context(path: Path | None = None) -> tuple[dict, str]:
@@ -764,6 +776,24 @@ def build_briefing(
     for key in zone.keys():
         first_seen[key] = saved_state.get(key, as_of.date().isoformat())
 
+    held = {
+        h["symbol"] for h in holdings
+        if not is_cash_symbol(h["symbol"]) and " " not in h["symbol"]
+        and abs(h["market_value"]) >= 50
+    }
+    if manual:
+        held.add("SNPS")
+    saved_band = load_band_state(OUT_DIR / BAND_STATE_NAME)
+    sectors = saved_band.sectors
+    bars, history_problems = {}, []
+    if live_build:
+        bars, history_problems = fetch_history(
+            held | {entry.symbol for entry in watch_entries}, as_of, quotes
+        )
+        sectors = fetch_sectors(bars, sectors)
+    readings = [read_symbol(symbol, series, as_of.date()) for symbol, series in bars.items()]
+    band_state = next_state(saved_band, readings, sectors)
+
     prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
     coverage_note = (
         f"Compared with the packet from {prior_date}." if prior_date
@@ -806,12 +836,19 @@ def build_briefing(
             "Market", format_market(quotes, quote_problems, history, as_of)
         ),
         stock_plan_section=_section("Stock plan (outside the API accounts)", stock_plan),
+        band_bx_section=_section(
+            "Band + BX pullback check (estimates)",
+            format_band_bx(
+                readings, history_problems, held, sectors, band_state.baseline, as_of.date()
+            ),
+        ),
     )
     return BriefingBuildResult(
         packet=packet,
         weights_snapshot=today_snap,
         observation_snapshot=today_observation,
         first_seen=first_seen,
+        band_state=band_state,
     )
 
 
@@ -843,6 +880,8 @@ def save_briefing_result(
     save_weights_snapshot(result.weights_snapshot, as_of, BRIEFINGS_DIR)
     save_observation_snapshot(result.observation_snapshot, as_of, BRIEFINGS_DIR)
     save_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME, result.first_seen)
+    if result.band_state.states:
+        save_band_state(OUT_DIR / BAND_STATE_NAME, result.band_state)
     return dated, latest
 
 

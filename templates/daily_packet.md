@@ -17,3 +17,5 @@
 {market_section}
 
 {stock_plan_section}
+
+{band_bx_section}

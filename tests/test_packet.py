@@ -79,9 +79,11 @@ class PacketTestCase(unittest.TestCase):
             patcher = patch.object(briefing, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(briefing, "load_manual_holdings", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for target, value in (("load_manual_holdings", None),
+                              ("fetch_history", ({}, [])), ("fetch_sectors", {})):
+            patcher = patch.object(briefing, target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def build(self, results=None, quotes=None, problems=(), as_of=AS_OF):
         results = results or synthetic_results()

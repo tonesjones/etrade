@@ -1,0 +1,134 @@
+"""Completed daily bars and sector names from Yahoo Finance's public endpoints.
+
+E*TRADE's API has no price history, so the Band + BX section reads it here. The requests
+need no key and send only a ticker. The endpoints are unofficial and can change or
+throttle; a failure becomes a problem line and never stops the build.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
+
+from get_portfolio import is_cash_symbol
+from market_data import MAX_QUOTE_AGE_DAYS, Quote
+
+CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=2y&interval=1d"
+SEARCH_URL = "https://query1.finance.yahoo.com/v1/finance/search?{query}"
+TIMEOUT_SECONDS = 10
+MAX_FAILURES_IN_A_ROW = 3
+# A larger gap from the E*TRADE quote means a different security or an unadjusted split.
+MAX_PRICE_GAP_PCT = 10.0
+ET = ZoneInfo("America/New_York")
+MARKET_CLOSE = time(16, 0)
+UNCLASSIFIED = "Unclassified"
+FETCH_ERRORS = (OSError, http.client.HTTPException, ValueError, LookupError, TypeError)
+
+
+@dataclass(frozen=True)
+class Bar:
+    day: date
+    high: float
+    close: float
+
+
+def yahoo_ticker(symbol: str) -> str:
+    return symbol.replace(".", "-")
+
+
+def _get_json(url: str) -> dict:
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def parse_chart(payload: dict, now: datetime) -> tuple[list[Bar], float]:
+    """Completed daily bars, oldest first, and Yahoo's latest price.
+
+    Today's bar is left out until the 16:00 ET close, because the method reads closes.
+    """
+    result = payload["chart"]["result"][0]
+    prices = result["indicators"]["quote"][0]
+    now = now.astimezone(ET)
+    bars = {}
+    for stamp, high, close in zip(
+        result["timestamp"], prices["high"], prices["close"], strict=True
+    ):
+        day = datetime.fromtimestamp(stamp, tz=ET).date()
+        if high is None or close is None:
+            continue
+        if day > now.date() or (day == now.date() and now.time() < MARKET_CLOSE):
+            continue
+        bars[day] = Bar(day, float(high), float(close))
+    return [bars[day] for day in sorted(bars)], float(result["meta"]["regularMarketPrice"])
+
+
+def _check(bars: list[Bar], price: float, quote: Quote | None, today: date) -> str:
+    """Why this history can't be used, or an empty string."""
+    if not bars:
+        return "no completed daily bars"
+    if (today - bars[-1].day).days > MAX_QUOTE_AGE_DAYS:
+        return f"last close is from {bars[-1].day.isoformat()}"
+    if quote is not None and abs(price / quote.last - 1) * 100 > MAX_PRICE_GAP_PCT:
+        return "price doesn't match the E*TRADE quote"
+    return ""
+
+
+def fetch_history(
+    symbols, now: datetime, quotes: dict[str, Quote]
+) -> tuple[dict[str, list[Bar]], list[str]]:
+    """Bars per symbol, plus a line for each problem. Never raises."""
+    wanted = sorted({s for s in symbols if s and " " not in s and not is_cash_symbol(s)})
+    found: dict[str, list[Bar]] = {}
+    problems: list[str] = []
+    failures = 0
+    for index, symbol in enumerate(wanted):
+        ticker = urllib.parse.quote(yahoo_ticker(symbol), safe="")
+        try:
+            bars, price = parse_chart(_get_json(CHART_URL.format(ticker=ticker)), now)
+        except FETCH_ERRORS as exc:
+            status = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
+            problems.append(f"{symbol}: {type(exc).__name__}{status}")
+            failures += 1
+            if failures >= MAX_FAILURES_IN_A_ROW:
+                if skipped := len(wanted) - index - 1:
+                    problems.append(f"{skipped} more names not tried")
+                break
+            continue
+        failures = 0
+        if problem := _check(bars, price, quotes.get(symbol), now.astimezone(ET).date()):
+            problems.append(f"{symbol}: {problem}")
+        else:
+            found[symbol] = bars
+    return found, problems
+
+
+def parse_sector(payload: dict, symbol: str) -> str | None:
+    for item in payload["quotes"]:
+        if item.get("symbol") == yahoo_ticker(symbol):
+            if item.get("sector"):
+                return str(item["sector"])
+            return "Funds" if item.get("quoteType") in ("ETF", "MUTUALFUND") else None
+    return None
+
+
+def fetch_sectors(symbols, known: dict[str, str]) -> dict[str, str]:
+    """``known`` plus a lookup for each new symbol. Stops at the first failed request."""
+    sectors = dict(known)
+    for symbol in sorted(set(symbols) - set(known)):
+        query = urllib.parse.urlencode(
+            {"q": yahoo_ticker(symbol), "quotesCount": 5, "newsCount": 0}
+        )
+        try:
+            sector = parse_sector(_get_json(SEARCH_URL.format(query=query)), symbol)
+        except FETCH_ERRORS:
+            break
+        if sector:
+            sectors[symbol] = sector
+    return sectors
