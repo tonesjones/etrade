@@ -107,7 +107,7 @@ Done when:
 - An intraday price is today's bar, and a color it changes is marked provisional and isn't saved.
 - Only lots tagged in `setup_lots.json` get exit rows.
 - A name that is too new to read gets one line.
-- Each holding has one status, and a new breakdown or recovery is `NEW` in Act today for one day.
+- Each holding has one status, and a new breakdown or recovery is `NEW` in Act today for one day. After that, holdings share one ongoing line per status.
 - One live `.\daily.cmd` run shows the section.
 
 ### Nice later

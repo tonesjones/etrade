@@ -33,6 +33,7 @@ from band_bx import (
     format_band_bx,
     load_band_state,
     next_state,
+    ongoing_statuses,
     read_symbol,
     save_band_state,
     status_alerts,
@@ -623,7 +624,9 @@ def _section(heading: str, body: str) -> str:
     return f"## {heading}\n\n{body}" if body else ""
 
 
-def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime) -> str:
+def format_act_today(
+    found: AlertSet, first_seen: dict, results, as_of: datetime, more_ongoing=()
+) -> str:
     today = as_of.date().isoformat()
     new_lines: list[str] = []
     old_lines: list[str] = []
@@ -641,7 +644,7 @@ def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime
                     new_lines.append(sell)
         else:
             old_lines.append(f"- ongoing since {seen} · {alert.symbol}: {alert.text}")
-    return "\n".join(new_lines + old_lines) or "_No alerts today._"
+    return "\n".join([*new_lines, *old_lines, *more_ongoing]) or "_No alerts today._"
 
 
 def format_ongoing(found: AlertSet, first_seen: dict, today: str) -> str:
@@ -803,7 +806,6 @@ def build_briefing(
     today = as_of.date()
     readings = [read_symbol(symbol, series, today) for symbol, series in histories.items()]
     band_state = next_state(saved_band, readings, sectors, held, today)
-    band_alerts = status_alerts(readings, band_state, today)
     setup_lots, lot_problems = load_setup_lots(SETUP_LOTS_PATH)
     lot_problems += [
         f"{ticker} is tagged but isn't a current holding"
@@ -834,8 +836,8 @@ def build_briefing(
         coverage_note=coverage_note,
         totals_line=totals_line,
         act_today_section=_section("Act today", format_act_today(
-            AlertSet(found.alerts + tuple(alert for alert, _seen in band_alerts), ()),
-            first_seen | {alert.key: seen for alert, seen in band_alerts}, results, as_of,
+            AlertSet(found.alerts + tuple(status_alerts(readings, band_state, today)), ()),
+            first_seen, results, as_of, ongoing_statuses(readings, band_state, today),
         )),
         ongoing_section=_section(
             "Ongoing", format_ongoing(found, first_seen, as_of.date().isoformat())

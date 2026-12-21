@@ -6,7 +6,7 @@ Changes that affect how you run the briefing, newest first. Pull request numbers
 
 - During the session, the check grades each name on the E\*TRADE last price instead of the prior close. Color changes from that price are marked provisional and aren't saved.
 - Exit rows appear only for lots you tag in `setup_lots.json`. Other holdings with a red band show "Trend red (info only, not a sell signal)".
-- Each holding gets a status, from HEALTHY DIP to BREAKDOWN CONFIRMED, with its breakdown line. A breakdown or a recovery adds an information-only line to Act today.
+- Each holding gets a status, from HEALTHY DIP to BREAKDOWN CONFIRMED, with its breakdown line. A breakdown or a recovery adds an information-only line to Act today. After the first day, holdings with the same status share one line.
 - A name that is too new to read gets one line and no grade.
 
 ## 2026-12-21: Lot deadlines stay visible

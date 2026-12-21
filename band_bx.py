@@ -363,14 +363,19 @@ def provisional_flips(readings: list[Reading]) -> list[tuple[str, str, str, str]
     ]
 
 
-def status_alerts(
-    readings: list[Reading], state: BandState, today: date
-) -> list[tuple[Alert, str]]:
-    """"Act today" alerts and first-seen dates for breakdowns and recoveries."""
-    found = []
+def _alerting(readings: list[Reading], state: BandState, today: date):
+    """(completed-close reading, status entry, is new today) for breakdowns and recoveries."""
     for r in sorted((r.settled for r in readings), key=lambda r: r.symbol):
         entry = state.statuses.get(r.symbol)
-        if r.too_new or not entry or entry["status"] not in ALERTING:
+        if entry and entry["status"] in ALERTING and not r.too_new:
+            yield r, entry, entry["first_shown"] >= today.isoformat()
+
+
+def status_alerts(readings: list[Reading], state: BandState, today: date) -> list[Alert]:
+    """One "Act today" alert for each holding that is new in a breakdown or a recovery."""
+    found = []
+    for r, entry, new in _alerting(readings, state, today):
+        if not new:
             continue
         status, bottom = entry["status"], _usd(r.band.bottom)
         side = "below" if r.close < r.band.bottom else "above"
@@ -381,12 +386,27 @@ def status_alerts(
             text += "weekly band red. Falling knife: don't add."
         else:
             text += f"daily band green since {r.band.since.isoformat()}."
-        shown_today = entry["first_shown"] >= today.isoformat()
-        found.append((
-            Alert(f"band_status:{r.symbol}", "band_status", r.symbol, f"{text} {INFO_ONLY}"),
-            today.isoformat() if shown_today else entry["since"],
-        ))
+        found.append(
+            Alert(f"band_status:{r.symbol}", "band_status", r.symbol, f"{text} {INFO_ONLY}")
+        )
     return found
+
+
+def ongoing_statuses(readings: list[Reading], state: BandState, today: date) -> list[str]:
+    """One "Act today" line per status for the holdings that were already in it."""
+    names = defaultdict(list)
+    for r, entry, new in _alerting(readings, state, today):
+        if not new:
+            names[entry["status"]].append(f"{r.symbol} (since {entry['since']})")
+    labels = {
+        CONFIRMED: "breakdown confirmed, don't add",
+        WARNING: "breakdown warning",
+        RECOVERY: "recovery",
+    }
+    return [
+        f"- ongoing · {label}: {', '.join(names[status])}. {INFO_ONLY}"
+        for status, label in labels.items() if status in names
+    ]
 
 
 def _basis(r: Reading) -> str:

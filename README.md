@@ -238,7 +238,7 @@ Each holding gets one status per packet, with the band bottom (the breakdown lin
 | `breakdown at risk` | Today's price is below the band bottom, but no completed close is. |
 | `OK` | None of the above. A name with a red daily band and a green weekly BX can be `OK`, so read the `Trend` column too. |
 
-Only completed closes set `BREAKDOWN WARNING`, `BREAKDOWN CONFIRMED`, or `RECOVERY`. Each of the three adds a line to Act today, marked `NEW` on the day it first appears and `ongoing since <date>` after that. A breakdown that began before the first run is `ongoing` from the start.
+Only completed closes set `BREAKDOWN WARNING`, `BREAKDOWN CONFIRMED`, or `RECOVERY`. On the day a holding enters one of the three, it gets its own `NEW` line in Act today. After that, the holdings that share a status share one `ongoing` line, with the date each one started. A breakdown that began before the first run is `ongoing` from the start.
 
 ### Tag the lots you bought on a setup
 

@@ -312,6 +312,9 @@ def at(day, hour, minute=0):
 
 
 class StatusTests(unittest.TestCase):
+    ONGOING = (f"- ongoing · breakdown warning: AAA (since {MONDAY}). "
+               "Info only, not a sell order.")
+
     def run_day(self, closes, saved=bx.EMPTY_STATE, live=None):
         """Read AAA on completed ``closes``, plus an optional price for the next session."""
         series = bars(closes, LONG_START)
@@ -322,10 +325,8 @@ class StatusTests(unittest.TestCase):
             history = ph.History(series, bar, at(today, 11, 32))
         r = bx.read_symbol("AAA", history, today)
         state = holding_state([r], saved, today)
-        lines = [
-            ("NEW" if seen == today.isoformat() else f"ongoing since {seen}", alert.text)
-            for alert, seen in bx.status_alerts([r], state, today)
-        ]
+        lines = [("NEW", alert.text) for alert in bx.status_alerts([r], state, today)]
+        lines += [("ongoing", line) for line in bx.ongoing_statuses([r], state, today)]
         return r, state, lines
 
     def status(self, r, state):
@@ -357,14 +358,14 @@ class StatusTests(unittest.TestCase):
         _r, state, lines = self.run_day([*RISING, 95.0], state)
         self.assertEqual(lines[0][0], "NEW")
         _r, state, lines = self.run_day([*RISING, 95.0, 95.5], state)
-        self.assertEqual(lines[0][0], f"ongoing since {MONDAY}")
+        self.assertEqual(lines, [("ongoing", self.ONGOING)])
 
     def test_a_close_shown_first_in_the_next_session_is_new_that_day_only(self):
         _r, calm, _lines = self.run_day(RISING)
         _r, state, lines = self.run_day([*RISING, 95.0], calm, live=95.5)
         self.assertEqual(lines[0][0], "NEW")
         _r, state, lines = self.run_day([*RISING, 95.0, 95.5], state, live=95.0)
-        self.assertEqual(lines[0][0], f"ongoing since {MONDAY}")
+        self.assertEqual(lines, [("ongoing", self.ONGOING)])
 
     def test_an_intraday_break_is_only_at_risk_and_is_not_saved(self):
         _r, calm, _lines = self.run_day(RISING)
@@ -425,7 +426,23 @@ class StatusTests(unittest.TestCase):
 
     def test_a_breakdown_older_than_the_first_run_is_ongoing(self):
         _r, _state, lines = self.run_day([*RISING, 95.0, 95.5])
-        self.assertEqual(lines[0][0], f"ongoing since {MONDAY}")
+        self.assertEqual(lines, [("ongoing", self.ONGOING)])
+
+    def test_ongoing_names_share_a_line_per_status_and_new_ones_do_not(self):
+        rows = [reading(symbol=symbol) for symbol in ("AAA", "BBB", "CCC", "DDD")]
+        today = START + timedelta(days=1)
+        statuses = {
+            symbol: {"status": status, "since": START.isoformat(), "first_shown": shown}
+            for symbol, status, shown in (
+                ("AAA", bx.RECOVERY, "2026-01-05"), ("BBB", bx.CONFIRMED, "2026-01-05"),
+                ("CCC", bx.CONFIRMED, "2026-01-05"), ("DDD", bx.CONFIRMED, "2026-01-06"))
+        }
+        state = replace(bx.EMPTY_STATE, statuses=statuses)
+        self.assertEqual(bx.ongoing_statuses(rows, state, today), [
+            "- ongoing · breakdown confirmed, don't add: BBB (since 2026-01-05), "
+            "CCC (since 2026-01-05). Info only, not a sell order.",
+            "- ongoing · recovery: AAA (since 2026-01-05). Info only, not a sell order."])
+        self.assertEqual([a.symbol for a in bx.status_alerts(rows, state, today)], ["DDD"])
 
     def test_an_old_state_file_and_a_sold_holding(self):
         with TemporaryDirectory() as directory:
