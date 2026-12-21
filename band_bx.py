@@ -1,20 +1,26 @@
 """Band + BX pullback check: a daily trend band graded against weekly momentum.
 
 The band (21-day EMA) and BX (RSI against its own average) are stand-ins for the THT Smart
-Money Band and BXTrender. This module only calculates and formats. It makes no network
-call and places no order.
+Money Band and BXTrender. While the market is open a name has two readings: one on
+today's price, which is graded and shown, and one on completed closes, which alone sets the
+saved colors and the breakdown statuses. This module only calculates and formats. It makes
+no network call and places no order.
 """
 
 from __future__ import annotations
 
 import json
 from collections import defaultdict
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from pathlib import Path
 
+from alerts import Alert
+from briefing_formatting import fmt_qty
 from get_portfolio import atomic_write_text
-from price_history import UNCLASSIFIED, Bar
+from market_calendar import next_trading_day
+from price_history import UNCLASSIFIED, Bar, History
+from setup_lots import SetupLot
 
 EMA_DAYS = 21
 WIDTH_DAYS = 20
@@ -25,6 +31,14 @@ MIN_BARS = 2 * RSI_BARS  # 14 changes for the first RSI, then 14 RSI values to a
 SWING_SIDE = 5  # a swing high tops the 5 bars on each side
 GREEN, RED = "GREEN", "RED"
 TOO_NEW = "too new to read"
+NEAR_BOTTOM_PCT = 2.0
+OK, HEALTHY_DIP, WATCH = "OK", "HEALTHY DIP", "WATCH"
+WARNING, CONFIRMED, RECOVERY = "BREAKDOWN WARNING", "BREAKDOWN CONFIRMED", "RECOVERY"
+AT_RISK = "breakdown at risk"  # intraday only, never saved
+BREAKDOWNS = (WARNING, CONFIRMED)
+ALERTING = (*BREAKDOWNS, RECOVERY)
+TREND_RED = "Trend red (info only, not a sell signal)"
+INFO_ONLY = "Info only, not a sell order."
 MAX_PROBLEMS_SHOWN = 6
 FOOTER = (
     "Band and BX are stand-in estimates (21 EMA band, RSI vs 14-SMA). "
@@ -51,6 +65,27 @@ class Reading:
     weekly_bx: str | None
     weekly_partial: bool
     swing_high: Bar | None
+    weekly_band: Band | None = None  # completed weekly closes only
+    bars: tuple[Bar, ...] = ()
+    live_at: datetime | None = None
+    closed: Reading | None = None  # the completed-close reading behind an intraday one
+
+    @property
+    def provisional(self) -> bool:
+        return self.closed is not None
+
+    @property
+    def settled(self) -> Reading:
+        """The reading on completed closes."""
+        return self.closed or self
+
+    @property
+    def too_new(self) -> bool:
+        return any(r.band is None or r.weekly_bx is None for r in (self, self.settled))
+
+    @property
+    def pct_from_bottom(self) -> float:
+        return (self.close / self.band.bottom - 1) * 100
 
     @property
     def pct_from_middle(self) -> float:
@@ -113,14 +148,19 @@ def read_bx(closes: list[float]) -> str | None:
     return GREEN if values[-1] > sum(values[-RSI_BARS:]) / RSI_BARS else RED
 
 
-def weekly_closes(bars: list[Bar], today: date) -> tuple[list[float], bool]:
-    """The last close of each week, and whether the last week is still in progress."""
-    weeks = {bar.day.isocalendar()[:2]: bar.close for bar in bars}
+def weekly_bars(bars: list[Bar], today: date, live: bool = False) -> tuple[list[Bar], bool]:
+    """One bar per week, dated its last session, and whether the last week is in progress."""
+    weeks: dict[tuple[int, int], Bar] = {}
+    for bar in bars:
+        week = bar.day.isocalendar()[:2]
+        high = max(bar.high, weeks[week].high) if week in weeks else bar.high
+        weeks[week] = Bar(bar.day, high, bar.close)
     last = bars[-1].day
-    partial = (
-        last.isocalendar()[:2] == today.isocalendar()[:2]
-        and last.weekday() < 4
+    week = last.isocalendar()[:2]
+    partial = live or (
+        week == today.isocalendar()[:2]
         and today.weekday() < 5
+        and next_trading_day(last).isocalendar()[:2] == week
     )
     return list(weeks.values()), partial
 
@@ -134,18 +174,28 @@ def prior_swing_high(bars: list[Bar]) -> Bar | None:
     return None
 
 
-def read_symbol(symbol: str, bars: list[Bar], today: date) -> Reading:
-    weekly, partial = weekly_closes(bars, today)
+def _read(symbol: str, bars: list[Bar], today: date, live: bool) -> Reading:
+    weeks, partial = weekly_bars(bars, today, live)
     return Reading(
         symbol=symbol,
         day=bars[-1].day,
         close=bars[-1].close,
         band=read_band(bars),
         daily_bx=read_bx([bar.close for bar in bars]),
-        weekly_bx=read_bx(weekly),
+        weekly_bx=read_bx([bar.close for bar in weeks]),
         weekly_partial=partial,
         swing_high=prior_swing_high(bars),
+        weekly_band=read_band(weeks[:-1] if partial else weeks),
+        bars=tuple(bars),
     )
+
+
+def read_symbol(symbol: str, history: History, today: date) -> Reading:
+    closed = _read(symbol, history.bars, today, live=False)
+    if history.live is None:
+        return closed
+    intraday = _read(symbol, [*history.bars, history.live], today, live=True)
+    return replace(intraday, live_at=history.live_at, closed=closed)
 
 
 def _usd(value: float) -> str:
@@ -172,18 +222,62 @@ def grade(r: Reading) -> tuple[str, str]:
     return "WAIT", f"below the middle; close back near {_usd(band.middle)}"
 
 
+def _calm_status(r: Reading) -> str:
+    """The status of a name that isn't in a breakdown or a recovery."""
+    green = r.band.state == GREEN
+    if abs(r.pct_from_bottom) <= NEAR_BOTTOM_PCT or (green and r.weekly_bx == RED):
+        return WATCH
+    if green and r.weekly_bx == GREEN and r.band.bottom < r.close <= r.band.middle:
+        return HEALTHY_DIP
+    return OK
+
+
+def closed_status(r: Reading, prior: dict | None) -> tuple[str, date]:
+    """The status on completed closes, and the date of the event behind it.
+
+    ``prior`` is the saved status from the last run on earlier closes. A warning lasts until
+    the daily band turns green, even if the weekly BX turns green first. While the weekly
+    band is red, the later of its red flip and the daily green flip decides between a
+    confirmed breakdown and a recovery, so the status can't alternate every week.
+    """
+    band, weekly = r.band, r.weekly_band
+    broken = bool(prior) and prior["status"] in BREAKDOWNS
+    weekly_red = weekly is not None and weekly.state == RED
+    if band.state == GREEN:
+        if weekly_red and band.since <= weekly.since:
+            return CONFIRMED, weekly.since
+        if weekly_red or (broken and band.since > date.fromisoformat(prior["since"])):
+            return RECOVERY, band.since
+    elif weekly_red:
+        return CONFIRMED, weekly.since
+    elif band.state == RED and (broken or r.weekly_bx == RED):
+        return WARNING, band.since
+    return _calm_status(r), r.day
+
+
+def shown_status(r: Reading, saved: str) -> str:
+    """The one status to print. An intraday price never sets or clears a breakdown."""
+    if not r.provisional or saved in BREAKDOWNS:
+        return saved
+    if r.band.state == RED and r.settled.band.state != RED:
+        return AT_RISK
+    return saved if saved == RECOVERY else _calm_status(r)
+
+
 @dataclass(frozen=True)
 class BandState:
-    """What the JSON file holds between runs.
+    """What the JSON file holds between runs. All of it comes from completed closes.
 
     ``baseline`` is the set of states from the last run on earlier closes, so a rebuild on
-    the same closes shows the same flips.
+    the same closes shows the same flips. ``status_baseline`` does the same for statuses.
     """
 
     closes_through: str
     states: dict
     baseline: dict
     sectors: dict
+    statuses: dict = field(default_factory=dict)
+    status_baseline: dict = field(default_factory=dict)
 
 
 EMPTY_STATE = BandState("", {}, {}, {})
@@ -195,7 +289,8 @@ def load_band_state(path: Path) -> BandState:
         data = json.loads(path.read_text(encoding="utf-8"))
         return BandState(
             str(data["closes_through"]), dict(data["states"]), dict(data["baseline"]),
-            dict(data["sectors"]),
+            dict(data["sectors"]), dict(data.get("statuses", {})),
+            dict(data.get("status_baseline", {})),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return EMPTY_STATE
@@ -206,126 +301,258 @@ def save_band_state(path: Path, state: BandState) -> None:
     atomic_write_text(path, json.dumps(vars(state), indent=2, sort_keys=True))
 
 
-def next_state(saved: BandState, readings: list[Reading], sectors: dict) -> BandState:
+def _status_entry(r: Reading, prior: dict | None, saved: dict | None, today: date) -> dict:
+    """The status to save. ``first_shown`` is the day its alert was first in a packet."""
+    status, since = closed_status(r, prior)
+    if prior and status == prior["status"]:
+        since = date.fromisoformat(prior["since"])
+    elif prior and since <= date.fromisoformat(prior["through"]):
+        since = r.day  # the event is older than the last run, so the change is newer than it
+    entry = {"status": status, "since": since.isoformat(), "through": r.day.isoformat()}
+    if saved and (saved["status"], saved["since"]) == (status, entry["since"]):
+        shown = saved["first_shown"]
+    elif prior is None and since < r.day:
+        shown = entry["since"]  # it began before the first run: ongoing, not NEW
+    else:
+        shown = today.isoformat()
+    return entry | {"first_shown": shown}
+
+
+def next_state(
+    saved: BandState, readings: list[Reading], sectors: dict,
+    held: set[str] = frozenset(), today: date | None = None,
+) -> BandState:
     if not readings:
         return saved
+    readings = [r.settled for r in readings]
     through = max(r.day for r in readings).isoformat()
-    baseline = saved.baseline if through == saved.closes_through else saved.states
+    same_closes = through == saved.closes_through
+    baseline = saved.baseline if same_closes else saved.states
+    before = saved.status_baseline if same_closes else saved.statuses
     # A name that failed to load today keeps its last known state.
     states = saved.states | {r.symbol: r.states() for r in readings}
-    return BandState(through, states, baseline, sectors)
+    statuses = {s: entry for s, entry in saved.statuses.items() if s in held}
+    for r in readings:
+        if r.symbol in held and not r.too_new:
+            statuses[r.symbol] = _status_entry(
+                r, before.get(r.symbol), saved.statuses.get(r.symbol), today or r.day
+            )
+    return BandState(through, states, baseline, sectors, statuses, before)
+
+
+def _changes(symbol: str, before: dict, now: dict) -> list[tuple[str, str, str, str]]:
+    return [
+        (symbol, signal, before[signal], color)
+        for signal, color in now.items()
+        if color and before.get(signal) and before[signal] != color
+    ]
 
 
 def find_flips(readings: list[Reading], baseline: dict) -> list[tuple[str, str, str, str]]:
-    """(symbol, signal, old, new) for each signal that changed color since the baseline."""
-    flips = []
-    for r in readings:
-        before = baseline.get(r.symbol) or {}
-        for signal, now in r.states().items():
-            old = before.get(signal)
-            if old and now and old != now:
-                flips.append((r.symbol, signal, old, now))
-    return flips
+    """(symbol, signal, old, new) for each completed-close color change since the baseline."""
+    return [
+        flip for r in readings
+        for flip in _changes(r.symbol, baseline.get(r.symbol) or {}, r.settled.states())
+    ]
+
+
+def provisional_flips(readings: list[Reading]) -> list[tuple[str, str, str, str]]:
+    """Color changes that today's intraday price makes against the last completed close."""
+    return [
+        flip for r in readings for flip in _changes(r.symbol, r.settled.states(), r.states())
+    ]
+
+
+def status_alerts(
+    readings: list[Reading], state: BandState, today: date
+) -> list[tuple[Alert, str]]:
+    """"Act today" alerts and first-seen dates for breakdowns and recoveries."""
+    found = []
+    for r in sorted((r.settled for r in readings), key=lambda r: r.symbol):
+        entry = state.statuses.get(r.symbol)
+        if r.too_new or not entry or entry["status"] not in ALERTING:
+            continue
+        status, bottom = entry["status"], _usd(r.band.bottom)
+        side = "below" if r.close < r.band.bottom else "above"
+        text = f"{status.lower()}, closed {_usd(r.close)} {side} band bottom {bottom}, "
+        if status == WARNING:
+            text += f"weekly BX {r.weekly_bx.lower()}."
+        elif status == CONFIRMED:
+            text += "weekly band red. Falling knife: don't add."
+        else:
+            text += f"daily band green since {r.band.since.isoformat()}."
+        shown_today = entry["first_shown"] >= today.isoformat()
+        found.append((
+            Alert(f"band_status:{r.symbol}", "band_status", r.symbol, f"{text} {INFO_ONLY}"),
+            today.isoformat() if shown_today else entry["since"],
+        ))
+    return found
+
+
+def _basis(r: Reading) -> str:
+    if r.provisional:
+        return f"{r.day.isoformat()} intraday, as of {r.live_at:%H:%M} ET"
+    return f"{r.day.isoformat()} close"
 
 
 def _table(readings: list[Reading], sectors: dict, flips, today: date) -> list[str]:
     band_flips = {symbol for symbol, signal, _old, _new in flips if signal == "band"}
+    unsettled = {s for s, signal, _old, _new in provisional_flips(readings) if signal == "band"}
     groups = defaultdict(list)
     for r in readings:
         groups[sectors.get(r.symbol, UNCLASSIFIED)].append(r)
     lines = [
-        "| Ticker | Close | Band | Middle / top / bottom | From middle | Daily BX | Weekly BX "
-        "| Grade | Next trigger |",
-        "|---|---:|---|---|---:|---|---|---|---|",
+        "| Ticker | Price | Last bar | Band | Middle / top / bottom | From middle | Daily BX "
+        "| Weekly BX | Grade | Next trigger |",
+        "|---|---:|---|---|---|---:|---|---|---|---|",
     ]
     for sector in sorted(groups, key=lambda name: (name == UNCLASSIFIED, name)):
-        lines.append(f"| **{sector}** | | | | | | | | |")
+        lines.append(f"| **{sector}** | | | | | | | | | |")
         for r in groups[sector]:
-            state, levels, distance = TOO_NEW, "—", "—"
-            if r.band:
-                state = r.band.state or "not set"
-                if r.testing:
-                    state += ", testing"
-                if r.symbol in band_flips:
-                    when = "today" if r.band.since == today else r.band.since.isoformat()
-                    state += f", flipped {when}"
-                levels = " / ".join(map(_usd, (r.band.middle, r.band.top, r.band.bottom)))
-                distance = f"{r.pct_from_middle:+.1f}%"
-            weekly = r.weekly_bx or TOO_NEW
-            if r.weekly_bx and r.weekly_partial:
-                weekly += " (partial)"
+            state = r.band.state or "not set"
+            if r.testing:
+                state += ", testing"
+            if r.symbol in unsettled:
+                state += ", flipped today (provisional)"
+            elif r.symbol in band_flips:
+                when = "today" if r.band.since == today else r.band.since.isoformat()
+                state += f", flipped {when}"
+            levels = " / ".join(map(_usd, (r.band.middle, r.band.top, r.band.bottom)))
+            weekly = r.weekly_bx + (" (partial)" if r.weekly_partial else "")
             result, trigger = grade(r)
             lines.append(
-                f"| {r.symbol} | {_usd(r.close)} | {state} | {levels} | {distance} | "
-                f"{r.daily_bx or TOO_NEW} | {weekly} | {result} | {trigger} |"
+                f"| {r.symbol} | {_usd(r.close)} | {_basis(r)} | {state} | {levels} | "
+                f"{r.pct_from_middle:+.1f}% | {r.daily_bx} | {weekly} | {result} | {trigger} |"
             )
     return lines
 
 
-def _exits(readings: list[Reading], held: set[str]) -> list[str]:
+def _statuses(readings: list[Reading], state: BandState, tagged: set[str]) -> list[str]:
     rows = []
     for r in readings:
-        if r.symbol not in held:
+        entry = state.statuses.get(r.symbol)
+        if not entry:
             continue
-        target = stop = "—"
-        status = []
-        if r.swing_high:
-            target = f"{_usd(r.swing_high.high)} ({r.swing_high.day.isoformat()})"
-            if r.close >= r.swing_high.high:
-                status.append("target met")
-        if r.band:
-            stop = _usd(r.band.bottom)
-            if r.band.state == RED:
-                status.append("stop met: band is red")
-        rows.append(f"| {r.symbol} | {target} | {stop} | {', '.join(status) or '—'} |")
+        trend = "—"
+        if r.band.state == RED and r.symbol not in tagged:
+            trend = TREND_RED
+            if r.settled.band.state != RED:
+                trend += ", provisional"
+        high = r.swing_high
+        prior = f"{_usd(high.high)} ({high.day.isoformat()})" if high else "—"
+        rows.append(
+            f"| {r.symbol} | {shown_status(r, entry['status'])} | {_usd(r.band.bottom)} | "
+            f"{r.pct_from_bottom:+.1f}% | {prior} | {trend} |"
+        )
     if not rows:
         return []
     return [
-        "**Exit levels for holdings.** A red BX isn't a sell signal. Target: a close at or "
-        "above the prior swing high. Stop: a daily close with the band red. The levels "
-        "ignore tax.",
+        "**Dip or breakdown, every holding.** Information only, never a sell signal. Only "
+        "completed closes set BREAKDOWN WARNING, BREAKDOWN CONFIRMED or RECOVERY.",
         "",
-        "| Holding | Target | Stop: close below | Status |",
-        "|---|---:|---:|---|",
+        "| Holding | Status | Band bottom (breakdown line) | From the line | Prior high | Trend |",
+        "|---|---|---:|---:|---:|---|",
         *rows,
     ]
 
 
+def exit_status(lot: SetupLot, r: Reading) -> str:
+    found = []
+    # The buy day's high may predate the buy, so that day counts only at its last price.
+    touched = next((b.day for b in r.bars if b.day > lot.bought and b.high >= lot.target), None)
+    if touched is None and r.day >= lot.bought and r.close >= lot.target:
+        touched = r.day
+    if touched:
+        found.append(f"Target met (touched {touched.isoformat()})")
+    closed = r.settled
+    if closed.band.state == RED and closed.day >= lot.bought:
+        found.append(f"Stop met (band red at the {closed.day.isoformat()} close)")
+    elif r.provisional and r.band.state == RED:
+        found.append("Stop at risk (band red intraday)")
+    return ", ".join(found) or "—"
+
+
+def _exits(readings: list[Reading], lots: list[SetupLot]) -> list[str]:
+    by_symbol = {r.symbol: r for r in readings}
+    rows = []
+    for lot in sorted(lots, key=lambda lot: (lot.ticker, lot.bought)):
+        if r := by_symbol.get(lot.ticker):
+            rows.append(
+                f"| {lot.ticker} | {lot.account} | {lot.bought.isoformat()} | "
+                f"{fmt_qty(lot.shares)} | {_usd(lot.entry)} | {_usd(lot.target)} | "
+                f"{_usd(r.band.bottom)} | {exit_status(lot, r)} | {lot.note or '—'} |"
+            )
+    if not rows:
+        return []
+    return [
+        "**Exit levels for tagged setup lots.** A red BX after entry is never an exit. "
+        "Target: the price touched the prior high. Stop: a completed daily close with the "
+        "band red. The levels ignore tax.",
+        "",
+        "| Ticker | Account | Bought | Shares | Entry | Target | Stop: close below | Status "
+        "| Note |",
+        "|---|---|---|---:|---:|---:|---:|---|---|",
+        *rows,
+    ]
+
+
+def _capped(items) -> str:
+    shown = list(items[:MAX_PROBLEMS_SHOWN])
+    if len(items) > MAX_PROBLEMS_SHOWN:
+        shown.append(f"{len(items) - MAX_PROBLEMS_SHOWN} more")
+    return "; ".join(shown)
+
+
 def format_band_bx(
-    readings: list[Reading], problems, held: set[str], sectors: dict, baseline: dict,
-    today: date,
+    readings: list[Reading], problems, state: BandState, today: date, last_session: date,
+    lots: list[SetupLot] = (), lot_problems=(),
 ) -> str:
-    """Section body, or an empty string when there is no history and no problem."""
-    if not readings and not problems:
+    """Section body, or an empty string when there is nothing to report."""
+    if not readings and not problems and not lot_problems:
         return ""
     lines = []
+    every = sorted(readings, key=lambda r: r.symbol)
+    readings = [r for r in every if not r.too_new]
+    if stale := [f"{r.symbol} ({r.day.isoformat()})" for r in every if r.day < last_session]:
+        lines += [
+            f"**Warning: the last bar is older than the last trading day "
+            f"({last_session.isoformat()}):** {', '.join(stale)}.",
+            "",
+        ]
     if readings:
-        readings = sorted(readings, key=lambda r: r.symbol)
-        flips = find_flips(readings, baseline)
+        flips = find_flips(readings, state.baseline)
         states = [r.states() for r in readings]
+        live = sum(r.provisional for r in readings)
+        basis = f"Completed closes through {max(r.settled.day for r in readings).isoformat()}."
+        if live:
+            basis += f" {live} graded on today's intraday price, so those colors are provisional."
         lines += [
             f"Band green {sum(s['band'] == GREEN for s in states)} / testing "
             f"{sum(r.testing for r in readings)} (either color) / red "
             f"{sum(s['band'] == RED for s in states)}, and weekly BX green "
-            f"{sum(s['weekly BX'] == GREEN for s in states)}, out of {len(readings)}. "
-            f"Closes through {max(r.day for r in readings).isoformat()}.",
+            f"{sum(s['weekly BX'] == GREEN for s in states)}, out of {len(readings)}. {basis}",
             "",
-            *_table(readings, sectors, flips, today),
+            *_table(readings, state.sectors, flips, today),
             "",
         ]
-        if exits := _exits(readings, held):
+        if statuses := _statuses(readings, state, {lot.ticker for lot in lots}):
+            lines += [*statuses, ""]
+        if exits := _exits(readings, lots):
             lines += [*exits, ""]
-        lines.append("**Flips since last run**")
-        lines.append("")
-        if flips:
-            lines += [f"- {symbol}: {signal} {old} to {new}" for symbol, signal, old, new in flips]
-        else:
-            lines.append("- None." if baseline else "- No earlier run to compare with.")
-        lines.append("")
+        lines += ["**Flips since last run**", ""]
+        rows = [f"- {symbol}: {signal} {old} to {new}" for symbol, signal, old, new in flips]
+        rows += [
+            f"- {symbol}: {signal} {old} to {new} (provisional)"
+            for symbol, signal, old, new in provisional_flips(readings)
+        ]
+        if not state.baseline:
+            rows.insert(0, "- No earlier run to compare with.")
+        lines += [*(rows or ["- None."]), ""]
+    if too_new := [r for r in every if r.too_new]:
+        lines += [*(f"- {r.symbol}: {TOO_NEW} (last bar: {_basis(r)})" for r in too_new), ""]
     if problems:
-        shown = list(problems[:MAX_PROBLEMS_SHOWN])
-        if len(problems) > MAX_PROBLEMS_SHOWN:
-            shown.append(f"{len(problems) - MAX_PROBLEMS_SHOWN} more")
-        lines += [f"No price history: {'; '.join(shown)}.", ""]
+        lines += [f"No price history: {_capped(problems)}.", ""]
+    if lot_problems:
+        lines += [f"Setup lots: {_capped(lot_problems)}.", ""]
     lines.append(f"_{FOOTER}_")
     return "\n".join(lines)
