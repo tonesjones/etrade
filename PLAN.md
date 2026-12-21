@@ -99,6 +99,17 @@ A lot alert turned `ongoing` after one day, so the model could skip it just befo
 Done when:
 - A test shows that an old lot alert with 3 or fewer days left is `NEW`, and one with 4 days left is `ongoing`.
 
+### 8. Band + BX on today's price, with breakdown statuses (owner request, 2026-12-21)
+
+Replaces item 6's "completed daily closes" for grading. Completed closes still set the saved colors.
+
+Done when:
+- An intraday price is today's bar, and a color it changes is marked provisional and isn't saved.
+- Only lots tagged in `setup_lots.json` get exit rows.
+- A name that is too new to read gets one line.
+- Each holding has one status, and a new breakdown or recovery is `NEW` in Act today for one day. After that, holdings share one ongoing line per status.
+- One live `.\daily.cmd` run shows the section.
+
 ### Nice later
 
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
@@ -117,10 +128,12 @@ Done when:
 - 2026-12-19: Item 0 dropped. Prices and 52-week data now come from E*TRADE quotes (`market_data.py`). The stretched alert, `trim_rules.stretch`, and the `buy_zone` SMA and RSI keys are removed.
 - 2026-12-19: README leads with the daily steps, and `CHANGELOG.md` records the pivot.
 - 2026-12-19: Item 4 dropped and the `refresh-stock-plan` skill removed.
+- 2026-12-21: Item 8 built on `feat/band-bx-status`. The section ran on real history after the close. The live `.\daily.cmd` run is open, because the E*TRADE token had expired.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
 
 ## Next
 
+- Owner: run `.\daily.cmd` during market hours and check the `intraday` labels in the Band + BX section.
 - Owner: paste the updated instructions (`.\daily.cmd --instructions`) into the Duet channel.
 - Owner: run `.\daily.cmd` once and compare a few Band + BX rows with the THT chart.
 - Owner: add a `watchlist` to `portfolio_context.json`.

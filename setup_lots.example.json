@@ -1,0 +1,11 @@
+[
+  {
+    "ticker": "EXMPL",
+    "account": "1111",
+    "buy_date": "2026-01-05",
+    "shares": 10,
+    "entry_price": 100.0,
+    "target": 120.0,
+    "note": "Optional. Target is the prior high."
+  }
+]

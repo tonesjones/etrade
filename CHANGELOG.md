@@ -2,6 +2,13 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-21: Band + BX uses today's price and flags breakdowns
+
+- During the session, the check grades each name on the E\*TRADE last price instead of the prior close. Color changes from that price are marked provisional and aren't saved.
+- Exit rows appear only for lots you tag in `setup_lots.json`. Other holdings with a red band show "Trend red (info only, not a sell signal)".
+- Each holding gets a status, from HEALTHY DIP to BREAKDOWN CONFIRMED, with its breakdown line. A breakdown or a recovery adds an information-only line to Act today. After the first day, holdings with the same status share one line.
+- A name that is too new to read gets one line and no grade.
+
 ## 2026-12-21: Lot deadlines stay visible
 
 - A lot alert is marked `NEW` in every packet during its last 3 days, with the days left. Before, it changed to `ongoing` after its first day, and the instructions tell the model to skip an ongoing alert that hasn't changed. This covers lots that turn long-term soon and the December harvest window.

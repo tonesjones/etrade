@@ -75,7 +75,8 @@ class PacketTestCase(unittest.TestCase):
         self.root = Path(directory.name)
         for target, value in (("BRIEFINGS_DIR", self.root / "briefings"),
                               ("OUT_DIR", self.root / "prompts"),
-                              ("CONTEXT_PATH", self.root / "context.json")):
+                              ("CONTEXT_PATH", self.root / "context.json"),
+                              ("SETUP_LOTS_PATH", self.root / "setup_lots.json")):
             patcher = patch.object(briefing, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)

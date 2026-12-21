@@ -33,8 +33,10 @@ from band_bx import (
     format_band_bx,
     load_band_state,
     next_state,
+    ongoing_statuses,
     read_symbol,
     save_band_state,
+    status_alerts,
 )
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
 from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tests
@@ -65,9 +67,11 @@ from get_portfolio import (
     save_portfolio_block,
     term_from_lot,
 )
+from market_calendar import last_trading_day
 from market_data import MARKET_SYMBOLS, MAX_QUOTE_AGE_DAYS, Quote, fetch_quotes, is_stale
 from portfolio_policy import active_policy, load_policy, set_active_policy
 from price_history import fetch_history, fetch_sectors
+from setup_lots import load_setup_lots
 from trim_rules import load_snapshot_history, portfolio_signal
 from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
 
@@ -79,6 +83,7 @@ MANUAL_HOLDINGS_PATH = PROJECT_ROOT / "docs" / "manual-stock-plan-holdings.md"
 PACKET_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "daily_packet.md"
 INSTRUCTIONS_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "channel_instructions.md"
 ALERT_STATE_NAME = "alert_state.json"
+SETUP_LOTS_PATH = PROJECT_ROOT / "setup_lots.json"
 BAND_STATE_NAME = "band_bx_state.json"
 FULL_SEPARATOR = "\n\n---\n\n"
 
@@ -619,7 +624,9 @@ def _section(heading: str, body: str) -> str:
     return f"## {heading}\n\n{body}" if body else ""
 
 
-def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime) -> str:
+def format_act_today(
+    found: AlertSet, first_seen: dict, results, as_of: datetime, more_ongoing=()
+) -> str:
     today = as_of.date().isoformat()
     new_lines: list[str] = []
     old_lines: list[str] = []
@@ -637,7 +644,7 @@ def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime
                     new_lines.append(sell)
         else:
             old_lines.append(f"- ongoing since {seen} · {alert.symbol}: {alert.text}")
-    return "\n".join(new_lines + old_lines) or "_No alerts today._"
+    return "\n".join([*new_lines, *old_lines, *more_ongoing]) or "_No alerts today._"
 
 
 def format_ongoing(found: AlertSet, first_seen: dict, today: str) -> str:
@@ -760,6 +767,13 @@ def build_briefing(
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
     watch_entries = parse_watchlist(load_portfolio_context()[0])
+    held = {
+        h["symbol"] for h in holdings
+        if not is_cash_symbol(h["symbol"]) and " " not in h["symbol"]
+        and abs(h["market_value"]) >= 50
+    }
+    if manual:
+        held.add("SNPS")
     quote_problems = list(quote_problems)
     if quotes is None:
         quotes = {}
@@ -768,6 +782,7 @@ def build_briefing(
                 [h["symbol"] for h in holdings]
                 + list(MARKET_SYMBOLS)
                 + [entry.symbol for entry in watch_entries]
+                + sorted(held)
             )
     history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
     found = compute_alerts(
@@ -780,23 +795,23 @@ def build_briefing(
     for key in zone.keys():
         first_seen[key] = saved_state.get(key, as_of.date().isoformat())
 
-    held = {
-        h["symbol"] for h in holdings
-        if not is_cash_symbol(h["symbol"]) and " " not in h["symbol"]
-        and abs(h["market_value"]) >= 50
-    }
-    if manual:
-        held.add("SNPS")
     saved_band = load_band_state(OUT_DIR / BAND_STATE_NAME)
     sectors = saved_band.sectors
-    bars, history_problems = {}, []
+    histories, history_problems = {}, []
     if live_build:
-        bars, history_problems = fetch_history(
+        histories, history_problems = fetch_history(
             held | {entry.symbol for entry in watch_entries}, as_of, quotes
         )
-        sectors = fetch_sectors(bars, sectors)
-    readings = [read_symbol(symbol, series, as_of.date()) for symbol, series in bars.items()]
-    band_state = next_state(saved_band, readings, sectors)
+        sectors = fetch_sectors(histories, sectors)
+    today = as_of.date()
+    readings = [read_symbol(symbol, series, today) for symbol, series in histories.items()]
+    band_state = next_state(saved_band, readings, sectors, held, today)
+    setup_lots, lot_problems = load_setup_lots(SETUP_LOTS_PATH)
+    lot_problems += [
+        f"{ticker} is tagged but isn't a current holding"
+        for ticker in sorted({lot.ticker for lot in setup_lots} - held)
+    ]
+    setup_lots = [lot for lot in setup_lots if lot.ticker in held]
 
     prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
     coverage_note = (
@@ -820,7 +835,10 @@ def build_briefing(
         as_of_tz=as_of.tzname() or "ET",
         coverage_note=coverage_note,
         totals_line=totals_line,
-        act_today_section=_section("Act today", format_act_today(found, first_seen, results, as_of)),
+        act_today_section=_section("Act today", format_act_today(
+            AlertSet(found.alerts + tuple(status_alerts(readings, band_state, today)), ()),
+            first_seen, results, as_of, ongoing_statuses(readings, band_state, today),
+        )),
         ongoing_section=_section(
             "Ongoing", format_ongoing(found, first_seen, as_of.date().isoformat())
         ),
@@ -843,7 +861,8 @@ def build_briefing(
         band_bx_section=_section(
             "Band + BX pullback check (estimates)",
             format_band_bx(
-                readings, history_problems, held, sectors, band_state.baseline, as_of.date()
+                readings, history_problems, band_state, today, last_trading_day(as_of),
+                setup_lots, lot_problems,
             ),
         ),
     )
