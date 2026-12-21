@@ -2,6 +2,15 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-21: Band + BX pullback check
+
+- The packet ends with a new section that grades every holding and `watchlist` name as SETUP, WAIT, SKIP or NO SETUP, with the next trigger, exit levels for holdings, and the flips since the last run. The band and BX are estimates of the THT indicators, so confirm on the THT chart.
+- Daily history comes from Yahoo Finance's public endpoints, because E\*TRADE's API has none. It needs no account or key. The build sends Yahoo your ticker symbols, and nothing else about your portfolio.
+
+## 2026-12-19: Stock-plan refresh skill removed
+
+- The `refresh-stock-plan` skill is gone. The stock-plan lots change only when you sell, so tell Claude about a sale and it updates `docs/manual-stock-plan-holdings.md`.
+
 ## 2026-12-19: Prices from E*TRADE instead of Tiingo
 
 The packet's price context now comes from E*TRADE's read-only quote API, which the build already used for the SNPS quote. You no longer need a `TIINGO_API_KEY`.

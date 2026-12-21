@@ -79,8 +79,9 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Watchlist in a buy zone | Watchlist names in the buy zone, with their 52-week high and low and the P/E. See [Watch for buy zones](#watch-for-buy-zones). |
 | Market | SPY, QQQ, and SMH: last price, the day's change, and distance from the 52-week high. Then the portfolio drawdown from its tracked peak. If a quote request fails, one `Quotes unavailable` line gives the reason. |
 | Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
+| Band + BX pullback check | A pullback grade for each holding and watchlist name. See [Read the Band + BX check](#read-the-band--bx-check). |
 
-Prices come from E\*TRADE's read-only market quote API, in one request batch per 25 symbols on each live build. The packet uses these quote fields: `lastTrade`, `changeClosePercentage`, `high52`, `low52`, `week52HiDate`, and `pe`. A `pe` of 0, which ETFs report, counts as missing. The build fetches your holdings, SPY, QQQ, SMH, and the watchlist. It writes no price cache.
+Except for the Band + BX check, prices come from E\*TRADE's read-only market quote API, in one request batch per 25 symbols on each live build. The packet uses these quote fields: `lastTrade`, `changeClosePercentage`, `high52`, `low52`, `week52HiDate`, and `pe`. A `pe` of 0, which ETFs report, counts as missing. The build fetches your holdings, SPY, QQQ, SMH, and the watchlist. It writes no price cache.
 
 Alert kinds:
 
@@ -135,7 +136,7 @@ After you pull, read [CHANGELOG.md](CHANGELOG.md) for what changed. Then run `.\
 | `daily.cmd --instructions` | Runs `build_briefing_prompt.py --instructions`. Writes `prompts/channel_instructions.md` and copies it. |
 | `daily.cmd` | Saves refreshed tokens to `.env` when needed, then runs `build_briefing_prompt.py` and copies the packet. |
 | `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. |
-| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json` (alert and buy-zone first-seen dates). |
+| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json` (alert and buy-zone first-seen dates), and `prompts/band_bx_state.json` (Band + BX colors and sector names). |
 | `get_portfolio.py` | Full per-account dump with cost, P/L, and ST or LT status, to the clipboard and `briefings/portfolio_YYYY-MM-DD.txt`. For diagnostics. Don't paste it into the model. |
 
 The packet compares against the most recent earlier calendar day, not an earlier run on the same day. It needs a previous `briefings/weights_*.json`, or a dated `daily_briefing_prompt_*.md` from an older version. Without either, the header says "First packet".
@@ -204,6 +205,27 @@ Each line is marked `NEW` the first day the name is in the zone, then `In the zo
 
 Each batch of 25 symbols is one quote request, so a long watchlist adds little.
 
+## Read the Band + BX check
+
+The last packet section pairs a daily trend band with weekly momentum. Both are stand-in estimates for the THT Smart Money Band and BXTrender, so confirm on the THT chart before you act.
+
+- **Band:** the middle is the 21-day EMA. The width is 1.25 times the 20-day average of the absolute daily change. A close above the top turns the band green, and a close below the bottom turns it red. Otherwise it keeps its color. "Testing" means the close is within 1% of the middle.
+- **BX:** green when RSI(14) is above its own 14-period average. A week in progress is marked `partial`.
+
+| Grade | Meaning |
+|-------|---------|
+| `SETUP` | Band green, weekly BX green, and the close is within 1% of the middle. |
+| `WAIT` | Band green and weekly BX green, but the close is more than 1% from the middle. |
+| `SKIP` | Band green, weekly BX red. |
+| `NO SETUP` | Band red. |
+| `NO GRADE` | Fewer than 28 daily or weekly bars, or no close outside the band yet. |
+
+All readings use completed closes. A packet built before 16:00 ET uses the previous session. Exit levels appear for holdings only: the prior swing high (a high above the 5 bars on each side) and the bottom of the band. They ignore tax.
+
+The names are your holdings, SNPS when you keep a stock-plan file, and the `watchlist` in `portfolio_context.json`. The build compares colors with the last run on an earlier close and saves them in `prompts/band_bx_state.json`.
+
+Daily history and sector names come from Yahoo Finance's public endpoints, because E\*TRADE's API has no history. The endpoints are unofficial and can change. If a request fails, or a price is more than 10% from the E\*TRADE quote, the name moves to a `No price history` line and the build continues.
+
 ## Include stock-plan shares that the API doesn't return
 
 The E\*TRADE API doesn't return the Synopsys stock-plan account. Record those lots in `docs/manual-stock-plan-holdings.md`. Git ignores the file. The build reads its `SNPS` rows and adds a short supplement to the packet:
@@ -240,6 +262,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 - Keep the GitHub repository private.
 - Share the packet and instructions only with a model service you trust to receive your portfolio data. Keep generated files out of public gists and other unintended destinations.
 - `etrade_auth.py` saves tokens to `.env` without printing them. Pass `--no-write-env` with `--print-tokens` only when you need to handle tokens by hand.
+- Each live build sends the ticker symbols you hold and watch to Yahoo Finance, for price history. It sends no quantities, values, or account data.
 - The OAuth tokens could authorize E\*TRADE's trading APIs. This code never calls an order endpoint. It uses OAuth login and read-only account, position, tax-lot, balance, and quote requests.
 
 ## Files
@@ -254,6 +277,8 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | `watchlist.py` | Reads the watchlist and finds the names in the buy zone. |
 | `trim_rules.py` | Snapshot-history signals and the lowest-tax sell order. |
 | `market_data.py` | Quotes from E\*TRADE's market API: last price, day change, 52-week range, and P/E. |
+| `price_history.py` | Daily bars and sector names from Yahoo Finance, for the Band + BX check. |
+| `band_bx.py` | Band + BX calculation, grades, flips, and section text. |
 | `get_portfolio.py` | Portfolio dump with cost, P/L, and ST or LT status. |
 | `etrade_auth.py` | OAuth login and atomic `.env` token update. |
 | `templates/channel_instructions.md` | Standing instructions wording, with `{placeholders}`. |

@@ -21,7 +21,7 @@ The script does the arithmetic and decides what deserves attention. The Duet mod
 ## Owner decisions (2026-12-19)
 
 - **Signals wanted:** act-today alerts, news on holdings, where to put cash, a risk and regime check, and new trade ideas: good companies that have fallen into value buy zones.
-- **Data:** keep the E*TRADE API. Use Claude in Chrome only to refresh the Synopsys stock-plan lots, which the API doesn't return.
+- **Data:** keep the E*TRADE API. The Synopsys stock-plan lots, which the API doesn't return, stay in the manual file.
 - **Destination:** the owner's private Duet stocks channel, with web search on. Full dollar amounts are fine there.
 - **Reply loop:** dropped. No JSON block, no import, and no validator.
 - **Soft breaches:** a single name between the soft limit and the hard cap is an ongoing one-line note, not an alert. The owner sets any tolerance in the private `portfolio_context.json`, never in a tracked file.
@@ -70,13 +70,9 @@ Done when:
 - Tests cover in-zone, out-of-zone, missing data, and an empty watchlist.
 - A held name on the watchlist isn't listed twice.
 
-### 4. Stock-plan refresh with Claude in Chrome (PR 4)
+### 4. Stock-plan refresh with Claude in Chrome (dropped)
 
-Add a project skill, `.claude/skills/refresh-stock-plan/SKILL.md`, run on demand after a vest or an ESPP purchase. The owner logs in to E*TRADE in Chrome. Claude reads only the lots (date, type, shares, and basis) from the stock-plan page, shows the diff against `docs/manual-stock-plan-holdings.md`, and writes the file after the owner confirms. Claude never clicks Sell, Transfer, or Exercise and never enters credentials.
-
-Done when:
-- One real refresh matches the E*TRADE page.
-- The next build shows the updated lots.
+Dropped on owner decision, 2026-12-19. Every stock-plan share is vested and no new purchases come in, so the lots change only when the owner sells. The owner reports a sale, and `docs/manual-stock-plan-holdings.md` is edited then. PR #16 added a `refresh-stock-plan` skill, and a later change removed it.
 
 ### 5. Docs (with each PR)
 
@@ -85,6 +81,16 @@ Each PR updates the README, `AGENTS.md`, and this file for what it changes.
 Done when:
 - For PR 1, no doc mentions the reply launcher, the import, or the JSON contract.
 - Each later PR documents its new flags, files, and policy keys.
+
+### 6. Band + BX pullback check (owner request, 2026-12-21)
+
+Reverses the "no moving averages, RSI" part of item 0 for one section only. `band_bx.py` grades each holding and watchlist name from completed daily closes. `price_history.py` reads the history from Yahoo Finance without a key.
+
+Done when:
+- Tests cover the hysteresis flip, the "too new to read" case, each grade, and flips across runs.
+- A history failure gives one line, and the build doesn't fail.
+- Existing sections are unchanged.
+- One live `.\daily.cmd` run shows the section for every holding.
 
 ### Nice later
 
@@ -103,13 +109,14 @@ Done when:
 - 2026-12-19: Merged #13, #14 and #15 into `master`. The first live check passed: the reply opened with a bottom line, answered all 11 NEW alerts, and put quiet holdings on one line. It ran about 400 words, which is fine for a first run where every alert is NEW. Duet kept the channel's earlier conversation in context.
 - 2026-12-19: Item 0 dropped. Prices and 52-week data now come from E*TRADE quotes (`market_data.py`). The stretched alert, `trim_rules.stretch`, and the `buy_zone` SMA and RSI keys are removed.
 - 2026-12-19: README leads with the daily steps, and `CHANGELOG.md` records the pivot.
+- 2026-12-19: Item 4 dropped and the `refresh-stock-plan` skill removed.
 - The repo is public. Keep portfolio values, weights, and dollar amounts out of this file, commits, and PR text.
 
 ## Next
 
+- Owner: run `.\daily.cmd` once and compare a few Band + BX rows with the THT chart.
 - Owner: add a `watchlist` to `portfolio_context.json`.
 - Owner: on the next day, paste a plain `.\daily.cmd` packet and check that Duet still follows the instructions.
-- With the owner logged in to E*TRADE in Chrome: run `refresh-stock-plan` (PR #16) once, record the menu path in its Gotchas, then merge #16.
 
 ## Open decisions
 
