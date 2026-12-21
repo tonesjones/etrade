@@ -2,6 +2,11 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-21: Lot deadlines stay visible
+
+- A lot alert is marked `NEW` in every packet during its last 3 days, with the days left. Before, it changed to `ongoing` after its first day, and the instructions tell the model to skip an ongoing alert that hasn't changed. This covers lots that turn long-term soon and the December harvest window.
+- The channel instructions now explain the days-left mark. Run `.\daily.cmd --instructions` and paste the result into your channel.
+
 ## 2026-12-21: Band + BX pullback check
 
 - The packet ends with a new section that grades every holding and `watchlist` name as SETUP, WAIT, SKIP or NO SETUP, with the next trigger, exit levels for holdings, and the flips since the last run. The band and BX are estimates of the THT indicators, so confirm on the THT chart.

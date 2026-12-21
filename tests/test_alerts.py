@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -335,6 +335,30 @@ class AlertStateTests(AlertTestCase):
         )
         self.assertNotIn("hard_cap:AAA", third)  # no longer present, so dropped
         self.assertEqual(third["hard_cap:BBB"], "2026-11-06")
+
+    def test_a_lot_alert_is_new_again_in_its_last_three_days(self):
+        # Long-term dates: 2026-11-13 (loss) and 2026-11-14 (gain).
+        results = taxable(lot(10, -5_000.0, "2025-11-12T12:00:00"),
+                          lot(10, 5_000.0, "2025-11-13T12:00:00"))
+        as_of = datetime(2026, 11, 10, 9, 30, tzinfo=ET)
+        found = self.compute(results=results, as_of=as_of)
+        seen = {alert.key: "2026-11-05" for alert in found.alerts}
+        text = briefing.format_act_today(found, seen, results, as_of)
+        self.assertIn("- **NEW · 3 days left · AAA:** AAA lot 2025-11-12", text)
+        self.assertIn("- ongoing since 2026-11-05 · AAA: AAA lot 2025-11-13", text)
+        as_of += timedelta(days=2)
+        found = self.compute(results=results, as_of=as_of)
+        text = briefing.format_act_today(found, seen, results, as_of)
+        self.assertIn("**NEW · 1 day left · AAA:** AAA lot 2025-11-12", text)
+        self.assertIn("**NEW · 2 days left · AAA:** AAA lot 2025-11-13", text)
+
+    def test_the_year_end_harvest_alert_is_new_again_from_december_28(self):
+        results = taxable(lot(10, -5_000.0, "2026-06-01T12:00:00"))
+        for day, expected in ((27, "ongoing since 2026-12-01"), (28, "**NEW · 3 days left")):
+            as_of = datetime(2026, 12, day, 9, 30, tzinfo=ET)
+            found = self.compute(results=results, as_of=as_of)
+            seen = {alert.key: "2026-12-01" for alert in found.alerts}
+            self.assertIn(expected, briefing.format_act_today(found, seen, results, as_of))
 
     def test_same_day_rebuild_stays_new(self):
         state = alerts.track_first_seen(self.found("AAA"), {}, date(2026, 11, 5))
