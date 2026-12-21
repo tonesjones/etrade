@@ -92,6 +92,13 @@ Done when:
 - Existing sections are unchanged.
 - One live `.\daily.cmd` run shows the section for every holding.
 
+### 7. Lot deadlines stay visible (scope audit, 2026-12-21)
+
+A lot alert turned `ongoing` after one day, so the model could skip it just before its deadline.
+
+Done when:
+- A test shows that an old lot alert with 3 or fewer days left is `NEW`, and one with 4 days left is `ongoing`.
+
 ### Nice later
 
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
@@ -114,6 +121,7 @@ Done when:
 
 ## Next
 
+- Owner: paste the updated instructions (`.\daily.cmd --instructions`) into the Duet channel.
 - Owner: run `.\daily.cmd` once and compare a few Band + BX rows with the THT chart.
 - Owner: add a `watchlist` to `portfolio_context.json`.
 - Owner: on the next day, paste a plain `.\daily.cmd` packet and check that Duet still follows the instructions.

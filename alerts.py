@@ -47,6 +47,8 @@ KIND_ORDER = (
 )
 # Alerts about a specific tax lot; the packet prints the lot table for their symbols.
 LOT_KINDS = frozenset({"loss_lt_soon", "year_end_harvest", "gain_lt_soon"})
+# An alert this close to its deadline is NEW in every packet. Three days covers a weekend.
+DEADLINE_DAYS = 3
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,11 @@ class Alert:
     text: str
     sell_candidate: bool = False
     symbols: tuple[str, ...] = ()
+    days_left: int | None = None
+
+    @property
+    def deadline_near(self) -> bool:
+        return self.days_left is not None and self.days_left <= DEADLINE_DAYS
 
 
 @dataclass(frozen=True)
@@ -126,6 +133,7 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
                     f"{where} has a {fmt_signed_money(gain)} unrealized loss and turns "
                     f"long-term on {lt_date} ({days} days). A sale before then books a "
                     "short-term loss.",
+                    days_left=days,
                 ))
             elif gain >= policy.lt_gain_flag_dollars:
                 saving = ""
@@ -137,6 +145,7 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
                     f"{where} has a {fmt_signed_money(gain)} unrealized gain and turns "
                     f"long-term on {lt_date} ({days} days). Wait until {lt_date} to sell it."
                     f"{saving}",
+                    days_left=days,
                 ))
         if gain < 0:
             losses.setdefault((tail, symbol), []).append((lot_date, gain))
@@ -154,6 +163,7 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
                     f"{symbol} in {tail} has {fmt_signed_money(total)} of unrealized taxable "
                     f"losses (lots {lots}). {days_left} days left to book them in "
                     f"{as_of.year}.",
+                    days_left=days_left,
                 ))
     return alerts
 

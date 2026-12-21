@@ -6,7 +6,7 @@ You never place, approve, or record a trade. I place any trade myself in E*TRADE
 
 ## How to read a packet
 
-- **Act today** lists alerts the script computed. Each one is marked NEW or ongoing since a date. Answer every NEW alert. Mention an ongoing alert only when something about it changed.
+- **Act today** lists alerts the script computed. Each one is marked NEW or ongoing since a date. Answer every NEW alert. An alert marked with the days left is close to its deadline, so answer it in every packet that shows it. Mention an ongoing alert only when something about it changed.
 - **Ongoing** lists conditions I already know about. Don't repeat analysis of them.
 - **Holdings**, **Cash to deploy**, and **Market** are reference data. Use the packet's prices and values for every weight and dollar figure, not web quotes.
 - **Watchlist in a buy zone** lists names I follow that fell into the zone my rules define.

@@ -625,8 +625,12 @@ def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime
     old_lines: list[str] = []
     for alert in found.alerts:
         seen = first_seen.get(alert.key, today)
-        if seen >= today:
-            new_lines.append(f"- **NEW · {alert.symbol}:** {alert.text}")
+        if seen >= today or alert.deadline_near:
+            label = "NEW"
+            if alert.deadline_near:
+                unit = "day" if alert.days_left == 1 else "days"
+                label += f" · {alert.days_left} {unit} left"
+            new_lines.append(f"- **{label} · {alert.symbol}:** {alert.text}")
             if alert.sell_candidate:
                 sell = format_sell_line(sell_legs(alert, results, as_of))
                 if sell:

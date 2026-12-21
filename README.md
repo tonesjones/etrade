@@ -71,7 +71,7 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Section | Content |
 |---------|---------|
 | Header | Date, a note on which earlier packet it compares with, and one totals line: E\*TRADE total, cash, direct AI/semi weight and status, broad AI-cycle weight, top-5 weight. |
-| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
+| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A lot alert with 3 or fewer days left is marked `NEW` again, with the days left. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
 | Ongoing | Conditions you already know about: a single name above the soft limit, or the direct sleeve above its no-add level. |
 | Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, the day's price change, and distance from the 52-week high. A dash means the quote is missing or more than four days old. |
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
@@ -98,7 +98,7 @@ Alert kinds:
 
 Positions and names under `analyze_market_value_floor` don't raise `big_move` or `position_change` alerts.
 
-`briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. A key that no longer applies is dropped.
+`briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. In the last 3 days before their deadline, `loss_lt_soon`, `gain_lt_soon`, and `year_end_harvest` alerts are `NEW` in every packet. A key that no longer applies is dropped.
 
 ## Authorize again after token expiry
 
