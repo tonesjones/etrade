@@ -2,6 +2,10 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-23: Cash held as a margin credit is counted
+
+- When E\*TRADE reports part of an account's cash as a positive `marginBalance`, the build counts it as cash. Before, it ignored that amount and stopped with "positions do not reconcile with account total".
+
 ## 2026-12-22: A blank verification code no longer ends the run
 
 - If you press Enter before pasting the E\*TRADE verification code, `.\daily.cmd` asks for the code again. Before, it stopped and you had to authorize with a new link. Press Ctrl+C to cancel.

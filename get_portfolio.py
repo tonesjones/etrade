@@ -1129,7 +1129,7 @@ def parse_account_cash(
     account_type: str | None = None,
     account_mode: str | None = None,
 ) -> float | None:
-    """Cash plus sweep and a guarded margin debit, or None if absent."""
+    """Cash plus sweep, margin credit and a guarded margin debit, or None if absent."""
     if not isinstance(resp, dict) or "BalanceResponse" not in resp:
         return None
     balance = resp["BalanceResponse"]
@@ -1137,8 +1137,11 @@ def parse_account_cash(
     cash_obj = _first(balance, "Cash", "cash") or {}
 
     # https://apisb.etrade.com/docs/api/account/api-balance-v1.html documents
-    # marginBalance but does not document its sign convention. Treat only a
-    # negative value as a debit, and only when the account indicates margin.
+    # marginBalance but does not document its sign convention. A live response
+    # showed a positive value is a cash credit: moneyMktBalance + marginBalance
+    # equaled cashAvailableForWithdrawal and totalAccountValue - netMv, even
+    # though accountMode was CASH. Treat a negative value as a debit only when
+    # the account indicates margin. reconcile_account still checks the result.
     indicators = (
         account_type,
         account_mode,
@@ -1148,10 +1151,10 @@ def parse_account_cash(
     margin_account = any("MARGIN" in str(value).upper() for value in indicators if value)
     margin_account = margin_account or _first(balance, "Margin") is not None
     margin_balance = _direct_numeric(computed, "marginBalance")
-    if margin_balance is not None and margin_balance > 0:
-        LOGGER.warning("Ignoring positive marginBalance; its sign is not documented as a debit.")
-    elif margin_balance is not None and margin_balance < 0 and not margin_account:
+    margin_cash = margin_balance or 0.0
+    if margin_cash < 0 and not margin_account:
         LOGGER.warning("Ignoring negative marginBalance without a margin-account indicator.")
+        margin_cash = 0.0
 
     cash_balance = _direct_numeric(computed, "cashBalance")
     if cash_balance is None:
@@ -1160,12 +1163,7 @@ def parse_account_cash(
     if mmkt is None:
         mmkt = _direct_numeric(cash_obj, "moneyMktBalance")
     if cash_balance is not None or mmkt is not None:
-        debit = (
-            margin_balance
-            if margin_account and margin_balance is not None and margin_balance < 0
-            else 0.0
-        )
-        return (cash_balance or 0.0) + (mmkt or 0.0) + debit
+        return (cash_balance or 0.0) + (mmkt or 0.0) + margin_cash
 
     net_cash = _direct_numeric(computed, "netCash")
     if net_cash is None:
