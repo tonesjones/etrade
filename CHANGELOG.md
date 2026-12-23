@@ -2,6 +2,10 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-22: A blank verification code no longer ends the run
+
+- If you press Enter before pasting the E\*TRADE verification code, `.\daily.cmd` asks for the code again. Before, it stopped and you had to authorize with a new link. Press Ctrl+C to cancel.
+
 ## 2026-12-21: Band + BX uses today's price and flags breakdowns
 
 - During the session, the check grades each name on the E\*TRADE last price instead of the prior close. Color changes from that price are marked provisional and aren't saved.

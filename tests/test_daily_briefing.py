@@ -9,7 +9,33 @@ from pathlib import Path
 from unittest.mock import patch
 
 import daily_briefing
+import etrade_auth
 from etrade_auth import ET, update_env_tokens
+
+
+class VerificationCodeTests(unittest.TestCase):
+    def test_blank_code_asks_again_with_the_same_link(self):
+        with (
+            patch.dict(
+                os.environ,
+                {'ETRADE_CONSUMER_KEY': 'key', 'ETRADE_CONSUMER_SECRET': 'secret'},
+                clear=True,
+            ),
+            patch.object(etrade_auth, 'load_dotenv'),
+            patch.object(etrade_auth.webbrowser, 'open'),
+            patch.object(etrade_auth.pyetrade, 'ETradeOAuth') as oauth_class,
+            patch('builtins.input', side_effect=['', '  ', ' CODE1 ']) as prompt,
+            patch('builtins.print'),
+        ):
+            oauth = oauth_class.return_value
+            oauth.get_access_token.return_value = {
+                'oauth_token': 'token',
+                'oauth_token_secret': 'token-secret',
+            }
+            self.assertEqual(etrade_auth.main(['--no-write-env']), 0)
+        self.assertEqual(prompt.call_count, 3)
+        oauth.get_request_token.assert_called_once_with()
+        oauth.get_access_token.assert_called_once_with('CODE1')
 
 
 def check_refreshed_credentials(tmp_path):
