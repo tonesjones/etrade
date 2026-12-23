@@ -330,6 +330,28 @@ class LiveFetchWiringTests(unittest.TestCase):
         cash = next(h for h in results[0]["holdings"] if h["symbol"] == "CASH")
         self.assertAlmostEqual(cash["market_value"], 1155.08)
 
+    def test_live_fetch_cash_mode_counts_margin_credit_as_cash(self):
+        position = {
+            **_position("AMD", qty=10, value=1000.0),
+            "PositionLot": [
+                {"remainingQty": 10, "marketValue": 1000.0, "termCode": 1}
+            ],
+        }
+        balance = {"BalanceResponse": {
+            "Cash": {"moneyMktBalance": 25.0},
+            "Computed": {
+                "cashBalance": 0.0,
+                "marginBalance": 100.0,
+                "cashAvailableForWithdrawal": 125.0,
+                "RealTimeValues": {"totalAccountValue": 1125.0, "netMv": 1000.0},
+            },
+        }}
+        _text, _total, _count, results, _as_of = self._fetch(
+            position, 1125.0, account_mode="CASH", balance=balance,
+        )
+        cash = next(h for h in results[0]["holdings"] if h["symbol"] == "CASH")
+        self.assertAlmostEqual(cash["market_value"], 125.0)
+
     def test_lot_mismatch_stops_the_run(self):
         position = {**_position("AMD", qty=10, value=1000.0),
                     "PositionLot": [{"remainingQty": 7, "marketValue": 700.0, "termCode": 1}]}

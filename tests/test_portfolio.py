@@ -238,14 +238,14 @@ class CashLotTests(unittest.TestCase):
         response = {"BalanceResponse": {"Computed": {"netCash": 250.0}}}
         self.assertEqual(portfolio.parse_account_cash(response), 250.0)
 
-    def test_parse_account_cash_ignores_positive_margin_balance_with_warning(self):
+    def test_parse_account_cash_adds_positive_margin_balance(self):
         response = {"BalanceResponse": {
-            "accountMode": "MARGIN",
+            "accountMode": "CASH",
             "Computed": {"cashBalance": 40.0, "marginBalance": 60.0},
         }}
         with patch.object(portfolio.LOGGER, "warning") as warning:
-            self.assertEqual(portfolio.parse_account_cash(response), 40.0)
-        warning.assert_called_once()
+            self.assertEqual(portfolio.parse_account_cash(response), 100.0)
+        warning.assert_not_called()
 
     def test_parse_account_cash_only_applies_negative_debit_for_margin_account(self):
         response = {"BalanceResponse": {
