@@ -91,8 +91,10 @@ def main(argv=None) -> int:
     except Exception:
         pass
     verifier = input("\nPaste the verification code: ").strip()
-    if not verifier:
-        raise ValueError("No verification code provided.")
+    while not verifier:
+        verifier = input(
+            "No code entered. Paste the verification code, or press Ctrl+C to cancel: "
+        ).strip()
 
     tokens = oauth.get_access_token(verifier)
     access_token = tokens["oauth_token"]
