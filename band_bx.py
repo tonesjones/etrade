@@ -372,7 +372,7 @@ def _alerting(readings: list[Reading], state: BandState, today: date):
 
 
 def status_alerts(readings: list[Reading], state: BandState, today: date) -> list[Alert]:
-    """One "Act today" alert for each holding that is new in a breakdown or a recovery."""
+    """One NEW info-only alert for each holding that is new in a breakdown or a recovery."""
     found = []
     for r, entry, new in _alerting(readings, state, today):
         if not new:
@@ -393,7 +393,7 @@ def status_alerts(readings: list[Reading], state: BandState, today: date) -> lis
 
 
 def ongoing_statuses(readings: list[Reading], state: BandState, today: date) -> list[str]:
-    """One "Act today" line per status for the holdings that were already in it."""
+    """One info-only line per status for the holdings that were already in it."""
     names = defaultdict(list)
     for r, entry, new in _alerting(readings, state, today):
         if not new:
@@ -407,6 +407,12 @@ def ongoing_statuses(readings: list[Reading], state: BandState, today: date) -> 
         f"- ongoing · {label}: {', '.join(names[status])}. {INFO_ONLY}"
         for status, label in labels.items() if status in names
     ]
+
+
+def format_status_changes(readings: list[Reading], state: BandState, today: date) -> str:
+    """The info-only section: a NEW line per changed holding, then the grouped ongoing ones."""
+    new = [f"- **NEW · {a.symbol}:** {a.text}" for a in status_alerts(readings, state, today)]
+    return "\n".join(new + ongoing_statuses(readings, state, today))
 
 
 def _basis(r: Reading) -> str:

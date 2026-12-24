@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import alerts
 import build_briefing_prompt as briefing
+from market_data import Quote
 from portfolio_policy import active_policy, load_policy, set_active_policy
 
 ET = ZoneInfo("America/New_York")
@@ -65,11 +66,11 @@ class AlertTestCase(unittest.TestCase):
         self.root = Path(directory.name)
 
     def compute(self, holdings=(), results=(), as_of=NOV, history=None,
-                prior=None, today_obs=None, prior_obs=None):
+                prior=None, today_obs=None, prior_obs=None, quotes=None):
         history = history if history is not None else [snap(as_of.date().isoformat())]
         return alerts.compute_alerts(
             list(holdings), list(results), as_of, history, prior,
-            today_obs, prior_obs,
+            today_obs, prior_obs, quotes,
         )
 
     def kinds(self, found):
@@ -124,10 +125,29 @@ class LotAlertTests(AlertTestCase):
         [alert] = self.compute(results=results, as_of=DEC).alerts
         self.assertEqual(alert.kind, "year_end_harvest")
         self.assertEqual(alert.key, "year_end_harvest:…1111:AAA:2026")
-        self.assertIn("12 days left", alert.text)
+        self.assertIn("8 trading days left after today to book them in 2026.", alert.text)
         self.assertIn("2026-03-02", alert.text)
         self.assertIn("2026-04-02", alert.text)
         self.assertEqual(self.compute(results=results, as_of=NOV).alerts, ())
+
+    def test_year_end_countdown_skips_the_holiday_and_the_weekend(self):
+        results = taxable(lot(10, -5_000.0, "2026-06-01T12:00:00"))
+        for day, expected in ((24, "4 trading days left after today"),
+                              (30, "1 trading day left after today"),
+                              (31, "Today is the last trading day to book them in 2026.")):
+            with self.subTest(day=day):
+                as_of = datetime(2026, 12, day, 9, 30, tzinfo=ET)
+                [alert] = self.compute(results=results, as_of=as_of).alerts
+                self.assertIn(expected, alert.text)
+        text = briefing.format_act_today(self.compute(results=results, as_of=as_of), {}, [], as_of)
+        self.assertIn("**NEW · last trading day · AAA:**", text)
+
+    def test_year_end_harvest_stops_after_the_last_trading_day(self):
+        # December 31, 2028 is a Sunday, so Friday the 29th is the last session.
+        results = taxable(lot(10, -5_000.0, "2028-06-01T12:00:00"))
+        for day, count in ((29, 1), (30, 0)):
+            as_of = datetime(2028, 12, day, 9, 30, tzinfo=ET)
+            self.assertEqual(len(self.compute(results=results, as_of=as_of).alerts), count)
 
     def test_year_end_harvest_needs_enough_loss(self):
         results = taxable(lot(5, -400.0, "2026-03-02T12:00:00"),
@@ -217,6 +237,18 @@ class SignalAlertTests(AlertTestCase):
                          [("AAA", "big_move:AAA:2026-11-05"), ("CCC", "big_move:CCC:2026-11-05")])
         self.assertIn("+8.0%", found.alerts[0].text)
         self.assertIn("-8.0%", found.alerts[1].text)
+
+    def test_big_move_adds_the_day_change_only_from_a_quote_dated_today(self):
+        prior = snap("2026-11-04", AAA=100.0)
+        rows = [holding("AAA", 50_000, 5.0, price=88.0)]
+        today = " Today's change from the prior close: -1.2%."
+        for when, change, shown in ((NOV, -1.2, True), (NOV - timedelta(days=1), -1.2, False),
+                                    (NOV, None, False)):
+            with self.subTest(when=when, change=change):
+                quotes = {"AAA": Quote("AAA", 88.0, change, 120.0, None, None, None, when)}
+                [alert] = self.compute(rows, prior=prior, quotes=quotes).alerts
+                self.assertIn("moved -12.0% since 2026-11-04 ($100.00 to $88.00).", alert.text)
+                self.assertEqual(alert.text.endswith(today), shown)
 
     def test_big_move_falls_back_to_the_snapshot_history_and_skips_splits(self):
         history = [snap("2026-11-03", AAA=100.0, SPL=300.0), snap("2026-11-05")]
@@ -354,7 +386,8 @@ class AlertStateTests(AlertTestCase):
 
     def test_the_year_end_harvest_alert_is_new_again_from_december_28(self):
         results = taxable(lot(10, -5_000.0, "2026-06-01T12:00:00"))
-        for day, expected in ((27, "ongoing since 2026-12-01"), (28, "**NEW · 3 days left")):
+        for day, expected in ((27, "ongoing since 2026-12-01"),
+                              (28, "**NEW · 3 trading days left")):
             as_of = datetime(2026, 12, day, 9, 30, tzinfo=ET)
             found = self.compute(results=results, as_of=as_of)
             seen = {alert.key: "2026-12-01" for alert in found.alerts}

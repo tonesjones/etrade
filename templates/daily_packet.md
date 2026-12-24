@@ -6,6 +6,8 @@
 
 {ongoing_section}
 
+{status_section}
+
 {holdings_section}
 
 {alert_lots_section}

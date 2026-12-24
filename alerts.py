@@ -24,6 +24,8 @@ from get_portfolio import (
     is_cash_symbol,
     long_term_date,
 )
+from market_calendar import ET, is_trading_day, trading_days_after
+from market_data import Quote
 from portfolio_policy import active_policy, combine_share_classes
 from trim_rules import (
     Leg,
@@ -47,7 +49,8 @@ KIND_ORDER = (
 )
 # Alerts about a specific tax lot; the packet prints the lot table for their symbols.
 LOT_KINDS = frozenset({"loss_lt_soon", "year_end_harvest", "gain_lt_soon"})
-# An alert this close to its deadline is NEW in every packet. Three days covers a weekend.
+# An alert this close to its deadline is NEW in every packet. Long-term dates count calendar
+# days, so three covers a weekend. The year-end cutoff counts trading days after today.
 DEADLINE_DAYS = 3
 
 
@@ -60,10 +63,17 @@ class Alert:
     sell_candidate: bool = False
     symbols: tuple[str, ...] = ()
     days_left: int | None = None
+    day_unit: str = "day"
 
     @property
     def deadline_near(self) -> bool:
         return self.days_left is not None and self.days_left <= DEADLINE_DAYS
+
+    @property
+    def deadline_label(self) -> str:
+        if self.kind == "year_end_harvest" and self.days_left == 0:
+            return "last trading day"
+        return f"{self.days_left} {self.day_unit}{'' if self.days_left == 1 else 's'} left"
 
 
 @dataclass(frozen=True)
@@ -150,8 +160,14 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
         if gain < 0:
             losses.setdefault((tail, symbol), []).append((lot_date, gain))
 
-    if as_of.month == 12:
-        days_left = (date(as_of.year, 12, 31) - as_of.date()).days
+    today = as_of.date()
+    days_left = trading_days_after(today, date(as_of.year, 12, 31))
+    if as_of.month == 12 and (days_left or is_trading_day(today)):
+        if days_left:
+            unit = "trading day" if days_left == 1 else "trading days"
+            deadline = f"{days_left} {unit} left after today"
+        else:
+            deadline = "Today is the last trading day"
         for (tail, symbol), rows in sorted(losses.items()):
             rows = [row for row in rows if (tail, symbol, row[0]) not in soon_lots]
             total = sum(gain for _date, gain in rows)
@@ -161,9 +177,8 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
                     f"year_end_harvest:{tail}:{symbol}:{as_of.year}", "year_end_harvest",
                     symbol,
                     f"{symbol} in {tail} has {fmt_signed_money(total)} of unrealized taxable "
-                    f"losses (lots {lots}). {days_left} days left to book them in "
-                    f"{as_of.year}.",
-                    days_left=days_left,
+                    f"losses (lots {lots}). {deadline} to book them in {as_of.year}.",
+                    days_left=days_left, day_unit="trading day",
                 ))
     return alerts
 
@@ -214,7 +229,17 @@ def _concentration(holdings, history) -> tuple[list[Alert], list[Alert]]:
     return alerts, conditions
 
 
-def _big_moves(holdings, history, prior_snap, as_of: datetime) -> list[Alert]:
+def _day_change(quote: Quote | None, as_of: datetime) -> str:
+    """Today's move since the last close, or nothing when the quote isn't from today."""
+    if (
+        quote is None or quote.change_pct is None
+        or quote.as_of.astimezone(ET).date() != as_of.astimezone(ET).date()
+    ):
+        return ""
+    return f" Today's change from the prior close: {quote.change_pct:+.1f}%."
+
+
+def _big_moves(holdings, history, prior_snap, as_of: datetime, quotes) -> list[Alert]:
     policy = active_policy()
     prior_rows = {row.get("symbol"): row for row in (prior_snap or {}).get("holdings") or []}
     prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
@@ -244,7 +269,7 @@ def _big_moves(holdings, history, prior_snap, as_of: datetime) -> list[Alert]:
             alerts.append(Alert(
                 f"big_move:{symbol}:{as_of.date().isoformat()}", "big_move", symbol,
                 f"{symbol} moved {change:+.1f}% {since} (${previous:,.2f} to "
-                f"${h['price']:,.2f}).",
+                f"${h['price']:,.2f}).{_day_change(quotes.get(symbol), as_of)}",
             ))
     return alerts
 
@@ -286,10 +311,11 @@ def compute_alerts(
     prior_snap: dict | None,
     today_obs: dict | None,
     prior_obs: dict | None,
+    quotes: dict[str, Quote] | None = None,
 ) -> AlertSet:
     """Alerts and ongoing conditions for today. ``history`` ends with today's snapshot."""
     alerts, conditions = _concentration(holdings, history)
-    alerts += _big_moves(holdings, history, prior_snap, as_of)
+    alerts += _big_moves(holdings, history, prior_snap, as_of, quotes or {})
     alerts += _drawdown(history)
     alerts += _position_changes(today_obs, prior_obs)
     alerts += _lot_alerts(results, as_of)
