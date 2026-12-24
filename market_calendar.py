@@ -86,3 +86,13 @@ def last_trading_day(now: datetime) -> date:
     while not is_trading_day(day):
         day -= timedelta(days=1)
     return day
+
+
+def last_completed_session(now: datetime) -> date:
+    """The newest session that has closed by ``now``."""
+    day = last_trading_day(now)
+    if in_session(now):
+        day -= timedelta(days=1)
+        while not is_trading_day(day):
+            day -= timedelta(days=1)
+    return day

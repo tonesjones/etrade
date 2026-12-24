@@ -7,7 +7,8 @@ Changes that affect how you run the briefing, newest first. Pull request numbers
 - Breakdown and recovery lines moved from Act today to a new section, Breakdowns and recoveries (info only).
 - A big-move alert adds today's change from the prior close, because the main figure compares with the last packet. It's left out when the quote isn't from today.
 - The December harvest countdown counts trading days left after today, not calendar days. The last-3-days `NEW` mark uses the same count.
-- The channel instructions explain all three. Run `.\daily.cmd --instructions` and paste the result into your channel.
+- The Band + BX section warns when the last completed close is missing, and names each holding or watchlist name affected. Before, today's intraday bar hid the gap. Statuses are set as before.
+- The channel instructions explain the first three. Run `.\daily.cmd --instructions` and paste the result into your channel.
 
 ## 2026-12-23: Cash held as a margin credit is counted
 
