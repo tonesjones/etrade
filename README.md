@@ -150,7 +150,7 @@ The alert math and the limits in the instructions read `portfolio_policy.json`. 
 
 | Key | Effect |
 |-----|--------|
-| `single_name_cap_pct` | Soft maximum weight for one company. A breach is an ongoing line, not an alert. |
+| `single_name_cap_pct` | Soft maximum weight for one company. A breach is an ongoing line, not an alert. A name in `accept_above_soft_limit` in `portfolio_context.json` has no line. |
 | `trim_rules.single_name_hard_cap_pct` | A company at or above this weight raises a `hard_cap` alert. |
 | `cluster_do_not_increase_pct` | Direct AI and semiconductor sleeve: no buys at or above this weight. Shown as an ongoing line. |
 | `cluster_soft_cap_pct` | Direct AI and semiconductor sleeve ceiling. At or above it raises a `sleeve_ceiling` alert. |
@@ -177,11 +177,12 @@ python -m unittest discover -s tests -v
 
 ## Keep your profile and research between days
 
-To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional. `owner_profile` and `research` go into the standing instructions. `watchlist` goes into the daily packet:
+To give the model context that E\*TRADE can't supply, copy `portfolio_context.example.json` to `portfolio_context.json` and fill it in. Git ignores the file. All sections are optional. `owner_profile` and `research` go into the standing instructions. `watchlist` goes into the daily packet, and `accept_above_soft_limit` affects both:
 
 - `owner_profile` holds your horizon, cash reserve, withdrawals, tax facts, and hard limits. Its `preferences` list renders as a Preferences bullet with one sub-bullet per item. Use it for standing rules, such as how much a single name may exceed the soft limit.
+- `accept_above_soft_limit` lists tickers you choose to hold above the soft limit, such as `["AAAA"]`. The packet drops their soft-limit line, and the instructions tell the model not to bring up that weight. The hard cap still raises an alert.
 - `research` holds one dated record per held name or recurring candidate.
-- `watchlist` holds the names the packet checks for a buy zone. See [Watch for buy zones](#watch-for-buy-zones). Unlike the other sections, it feeds the packet.
+- `watchlist` holds the names the packet checks for a buy zone. See [Watch for buy zones](#watch-for-buy-zones). It feeds only the packet.
 
 A blank owner profile reads as "not supplied". Run `.\daily.cmd --instructions` after you edit the file.
 

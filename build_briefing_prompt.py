@@ -110,6 +110,14 @@ def load_portfolio_context(path: Path | None = None) -> tuple[dict, str]:
     return data, f"_Loaded local portfolio context updated {data.get('updated_at', 'date not recorded')}._"
 
 
+def accepted_above_soft_limit(context: dict) -> frozenset[str]:
+    """Tickers the owner chose to hold above the soft limit. Anything malformed is ignored."""
+    raw = context.get("accept_above_soft_limit")
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(s.strip().upper() for s in raw if isinstance(s, str) and s.strip())
+
+
 def load_manual_holdings(path: Path = MANUAL_HOLDINGS_PATH) -> dict | None:
     """Parse the owner-maintained Markdown table without duplicating its data."""
     if not path.exists():
@@ -606,6 +614,7 @@ def render_instructions(context: dict) -> str:
     """Standing channel instructions from policy limits and the owner's private context."""
     policy = active_policy()
     rules = policy.trim_rules
+    accepted = ", ".join(sorted(accepted_above_soft_limit(context))) if rules else ""
     return _render(
         INSTRUCTIONS_TEMPLATE_PATH,
         single_name_cap=policy.single_name_cap_pct,
@@ -615,6 +624,10 @@ def render_instructions(context: dict) -> str:
         risk_off_glide=policy.risk_off_glide_pct,
         direct_members=", ".join(policy.sleeves["direct_ai_semi"]),
         broad_members=", ".join(policy.sleeves["broad_ai_cycle"]),
+        accepted_names=(
+            f" I accept {accepted} above the soft limit for now, so don't bring up that weight "
+            "until it reaches the hard cap." if accepted else ""
+        ),
         owner_profile=format_context_block(context),
     )
 
@@ -762,7 +775,8 @@ def build_briefing(
     prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
-    watch_entries = parse_watchlist(load_portfolio_context()[0])
+    context = load_portfolio_context()[0]
+    watch_entries = parse_watchlist(context)
     held = {
         h["symbol"] for h in holdings
         if not is_cash_symbol(h["symbol"]) and " " not in h["symbol"]
@@ -783,7 +797,7 @@ def build_briefing(
     history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
     found = compute_alerts(
         holdings, results, as_of, history, prior_snap, today_observation,
-        prior_observation, quotes,
+        prior_observation, quotes, accepted_above_soft_limit(context),
     )
     saved_state = load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME)
     first_seen = track_first_seen(found, saved_state, as_of.date())

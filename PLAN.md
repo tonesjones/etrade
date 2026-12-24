@@ -126,6 +126,13 @@ Done when:
 - A red weekly band is named in the `Trend` column and beside a `SETUP` or `WAIT` grade, without changing the grade.
 - Only an official close sets a status, and a name with no band color is never in a breakdown.
 
+### 11. Accept a name above the soft limit (owner request, 2026-12-24)
+
+Done when:
+- A name in the private `accept_above_soft_limit` list has no soft-limit line in the packet, and still raises the hard-cap alert.
+- The instructions explain the Band + BX check and settle a clash between a limit and a preference.
+- One name's newer close doesn't end another name's `RECOVERY`.
+
 ### Nice later
 
 - Backtest the Band + BX rules before changing a width, a threshold, or the BX formula, or letting a red weekly band block `SETUP`.

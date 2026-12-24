@@ -190,7 +190,7 @@ def _companies(holdings):
     return [row for row in combine_share_classes(rows) if not index & set(row["symbols"])]
 
 
-def _concentration(holdings, history) -> tuple[list[Alert], list[Alert]]:
+def _concentration(holdings, history, accepted) -> tuple[list[Alert], list[Alert]]:
     policy = active_policy()
     rules = policy.trim_rules
     hard = rules.single_name_hard_cap_pct if rules else None
@@ -205,6 +205,8 @@ def _concentration(holdings, history) -> tuple[list[Alert], list[Alert]]:
                 True, tuple(row["symbols"]),
             ))
         elif weight >= policy.single_name_cap_pct:
+            if hard is not None and accepted & set(row["symbols"]):
+                continue
             conditions.append(Alert(
                 f"soft_cap:{row['symbol']}", "soft_cap", row["symbol"],
                 f"{name} {fmt_weight(weight)} is above the {policy.single_name_cap_pct:g}% "
@@ -312,9 +314,13 @@ def compute_alerts(
     today_obs: dict | None,
     prior_obs: dict | None,
     quotes: dict[str, Quote] | None = None,
+    accepted: frozenset[str] = frozenset(),
 ) -> AlertSet:
-    """Alerts and ongoing conditions for today. ``history`` ends with today's snapshot."""
-    alerts, conditions = _concentration(holdings, history)
+    """Alerts and ongoing conditions for today. ``history`` ends with today's snapshot.
+
+    ``accepted`` names raise no soft-limit condition. The hard cap still applies to them.
+    """
+    alerts, conditions = _concentration(holdings, history, accepted)
     alerts += _big_moves(holdings, history, prior_snap, as_of, quotes or {})
     alerts += _drawdown(history)
     alerts += _position_changes(today_obs, prior_obs)

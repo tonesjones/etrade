@@ -136,6 +136,16 @@ class GradeTests(unittest.TestCase):
                 self.assertIn(trigger, text)
 
 
+    def test_a_red_weekly_band_is_noted_without_changing_the_grade(self):
+        weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
+        for expected, close in (("SETUP", 100.0), ("WAIT", 103.0), ("WAIT", 97.0)):
+            with self.subTest(close=close):
+                result, text = bx.grade(reading(close, weekly_band=weekly))
+                self.assertEqual(result, expected)
+                self.assertTrue(text.endswith("; weekly band red"), text)
+                self.assertNotIn("weekly band", bx.grade(reading(close))[1])
+
+
 class StateTests(unittest.TestCase):
     def test_flips_compare_with_the_last_run_on_earlier_closes(self):
         first = bx.next_state(bx.EMPTY_STATE, [reading()], {"AAA": "Energy"})
@@ -228,6 +238,10 @@ class FormatTests(unittest.TestCase):
         text = section(rows[1:], state, wednesday, last_session=wednesday)
         self.assertIn("(2026-01-07) is missing", text)
         self.assertIn("BBB (closes through 2026-01-06)", text)
+        self.assertEqual(text.count("Warning"), 1)
+        # With no price for Wednesday either, only the older-bar warning shows.
+        text = section([reading(symbol="BBB", day=tuesday)], last_session=wednesday)
+        self.assertIn("older than the last trading day (2026-01-07)", text)
         self.assertEqual(text.count("Warning"), 1)
 
     def test_a_too_new_name_gets_only_its_own_line(self):
@@ -463,6 +477,26 @@ class StatusTests(unittest.TestCase):
         weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
         r = reading(103.0, None, weekly_band=weekly)
         self.assertEqual(bx.closed_status(r, None)[0], bx.OK)
+
+    def test_another_names_newer_close_does_not_end_a_recovery(self):
+        monday, tuesday = START + timedelta(days=7), START + timedelta(days=8)
+        weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
+        broken = reading(90.0, bx.RED, weekly_band=weekly)
+        green = reading(98.0, day=monday, band=bx.Band(100.0, 105.0, 95.0, bx.GREEN, monday),
+                        weekly_band=weekly)
+        other = reading(103.0, symbol="BBB")
+        state = holding_state([broken, other])
+        state = holding_state([green, replace(other, day=monday)], state, tuesday)
+        self.assertEqual(self.status(green, state), bx.RECOVERY)
+        # BBB's Tuesday close is posted before AAA's. Two builds in a row change nothing.
+        for _build in range(2):
+            state = holding_state([green, replace(other, day=tuesday)], state, tuesday)
+            self.assertEqual(self.status(green, state), bx.RECOVERY)
+            self.assertEqual(state.statuses["AAA"]["first_shown"], tuesday.isoformat())
+        # AAA's own next close ends it, although the newest close is still Tuesday's.
+        after = replace(green, day=tuesday)
+        state = holding_state([after, replace(other, day=tuesday)], state, tuesday)
+        self.assertEqual(self.status(after, state), bx.HEALTHY_DIP)
 
     def test_a_warning_outlasts_a_green_weekly_bx_until_the_band_is_green(self):
         prior = {"status": bx.WARNING, "since": START.isoformat()}

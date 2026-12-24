@@ -2,6 +2,12 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-24: Accept a name above the soft limit
+
+- A new `accept_above_soft_limit` list in `portfolio_context.json` names the tickers you choose to hold above the soft limit. The packet drops their daily soft-limit line. The hard cap still raises an alert.
+- The channel instructions explain the Band + BX check, and say that `SETUP` isn't a buy signal. They also say that a rule for one name in your preferences wins over the limits for that name only. Run `.\daily.cmd --instructions` and paste the result into your channel.
+- A new `RECOVERY` no longer ends early on a same-day rebuild when another name's close is posted first.
+
 ## 2026-12-24: Band + BX statuses hide less
 
 - A holding with a red daily band shows `WATCH` or a breakdown, never `OK`.

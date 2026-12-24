@@ -143,6 +143,15 @@ class PacketBuildTests(PacketTestCase):
         self.assertRegex(
             ongoing, r"- BIGX 1\d\.\d% is above the 15% soft limit \(since 2026-11-05\)\.")
 
+    def test_a_name_accepted_in_the_context_file_has_no_soft_limit_line(self):
+        (self.root / "context.json").write_text(
+            json.dumps({"accept_above_soft_limit": [" bigx ", 7]}), encoding="utf-8")
+        self.assertNotIn("soft limit", self.build().packet)
+        self.assertIn("hard cap", self.build(synthetic_results(big=170_000.0)).packet)
+        (self.root / "context.json").write_text(
+            json.dumps({"accept_above_soft_limit": "BIGX"}), encoding="utf-8")
+        self.assertIn("soft limit", self.build().packet)  # not a list: ignored
+
     def test_hard_cap_breach_is_a_new_alert_with_a_sell_line(self):
         packet = self.build(synthetic_results(big=170_000.0)).packet
         act = packet.split("## Act today")[1].split("## Holdings")[0]
@@ -274,6 +283,13 @@ class InstructionsTests(PacketTestCase):
         self.assertNotIn("{", text)
         self.assertNotIn("}", text)
         self.assertIn("not supplied", briefing.render_instructions({}))
+        self.assertNotIn("I accept", text)
+        text = briefing.render_instructions({"accept_above_soft_limit": ["bigx"]})
+        self.assertIn("I accept BIGX above the soft limit for now", text)
+
+    def test_instructions_say_a_setup_is_not_a_buy(self):
+        text = briefing.render_instructions({})
+        self.assertIn('`SETUP` means "check the THT chart", not "buy"', text)
 
     def test_instructions_flag_makes_no_network_call(self):
         (self.root / "context.json").write_text(

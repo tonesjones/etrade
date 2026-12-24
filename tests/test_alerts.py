@@ -66,11 +66,12 @@ class AlertTestCase(unittest.TestCase):
         self.root = Path(directory.name)
 
     def compute(self, holdings=(), results=(), as_of=NOV, history=None,
-                prior=None, today_obs=None, prior_obs=None, quotes=None):
+                prior=None, today_obs=None, prior_obs=None, quotes=None,
+                accepted=frozenset()):
         history = history if history is not None else [snap(as_of.date().isoformat())]
         return alerts.compute_alerts(
             list(holdings), list(results), as_of, history, prior,
-            today_obs, prior_obs, quotes,
+            today_obs, prior_obs, quotes, accepted,
         )
 
     def kinds(self, found):
@@ -187,6 +188,19 @@ class ConcentrationAlertTests(AlertTestCase):
         self.assertEqual((condition.kind, condition.key), ("soft_cap", "soft_cap:AAA"))
         self.assertIn("AAA 18.0% is above the 15% soft limit", condition.text)
         self.assertEqual(self.compute([holding("AAA", 149_000, 14.9)]).conditions, ())
+
+    def test_an_accepted_name_is_quiet_until_the_hard_cap(self):
+        accepted = frozenset({"AAA"})
+        rows = [holding("AAA", 199_000, 19.9), holding("BBB", 160_000, 16.0)]
+        found = self.compute(rows, accepted=accepted)
+        self.assertEqual((found.alerts, [c.key for c in found.conditions]),
+                         ((), ["soft_cap:BBB"]))
+        found = self.compute([holding("AAA", 200_000, 20.0)], accepted=accepted)
+        self.assertEqual(self.kinds(found), ["hard_cap"])
+        # Without a hard cap nothing would ever speak up, so the line stays.
+        set_active_policy(replace(active_policy(), trim_rules=None))
+        found = self.compute(rows[:1], accepted=accepted)
+        self.assertEqual([c.key for c in found.conditions], ["soft_cap:AAA"])
 
     def test_share_classes_count_together_and_index_and_cash_are_exempt(self):
         found = self.compute([holding("GOOGL", 120_000, 12.0), holding("GOOG", 90_000, 9.0)])
