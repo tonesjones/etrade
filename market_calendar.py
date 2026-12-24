@@ -67,6 +67,11 @@ def next_trading_day(day: date) -> date:
     return day
 
 
+def trading_days_after(day: date, end: date) -> int:
+    """Trading days later than ``day``, up to and including ``end``."""
+    return sum(is_trading_day(day + timedelta(days=n)) for n in range(1, (end - day).days + 1))
+
+
 def in_session(now: datetime) -> bool:
     now = now.astimezone(ET)
     return is_trading_day(now.date()) and MARKET_OPEN <= now.time() < MARKET_CLOSE

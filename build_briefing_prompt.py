@@ -31,12 +31,11 @@ from band_bx import (
     EMPTY_STATE,
     BandState,
     format_band_bx,
+    format_status_changes,
     load_band_state,
     next_state,
-    ongoing_statuses,
     read_symbol,
     save_band_state,
-    status_alerts,
 )
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
 from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tests
@@ -624,9 +623,7 @@ def _section(heading: str, body: str) -> str:
     return f"## {heading}\n\n{body}" if body else ""
 
 
-def format_act_today(
-    found: AlertSet, first_seen: dict, results, as_of: datetime, more_ongoing=()
-) -> str:
+def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime) -> str:
     today = as_of.date().isoformat()
     new_lines: list[str] = []
     old_lines: list[str] = []
@@ -635,8 +632,7 @@ def format_act_today(
         if seen >= today or alert.deadline_near:
             label = "NEW"
             if alert.deadline_near:
-                unit = "day" if alert.days_left == 1 else "days"
-                label += f" · {alert.days_left} {unit} left"
+                label += f" · {alert.deadline_label}"
             new_lines.append(f"- **{label} · {alert.symbol}:** {alert.text}")
             if alert.sell_candidate:
                 sell = format_sell_line(sell_legs(alert, results, as_of))
@@ -644,7 +640,7 @@ def format_act_today(
                     new_lines.append(sell)
         else:
             old_lines.append(f"- ongoing since {seen} · {alert.symbol}: {alert.text}")
-    return "\n".join([*new_lines, *old_lines, *more_ongoing]) or "_No alerts today._"
+    return "\n".join([*new_lines, *old_lines]) or "_No alerts today._"
 
 
 def format_ongoing(found: AlertSet, first_seen: dict, today: str) -> str:
@@ -787,7 +783,7 @@ def build_briefing(
     history = load_snapshot_history(BRIEFINGS_DIR, today_snap)
     found = compute_alerts(
         holdings, results, as_of, history, prior_snap, today_observation,
-        prior_observation,
+        prior_observation, quotes,
     )
     saved_state = load_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME)
     first_seen = track_first_seen(found, saved_state, as_of.date())
@@ -835,10 +831,13 @@ def build_briefing(
         as_of_tz=as_of.tzname() or "ET",
         coverage_note=coverage_note,
         totals_line=totals_line,
-        act_today_section=_section("Act today", format_act_today(
-            AlertSet(found.alerts + tuple(status_alerts(readings, band_state, today)), ()),
-            first_seen, results, as_of, ongoing_statuses(readings, band_state, today),
-        )),
+        act_today_section=_section(
+            "Act today", format_act_today(found, first_seen, results, as_of)
+        ),
+        status_section=_section(
+            "Breakdowns and recoveries (info only)",
+            format_status_changes(readings, band_state, today),
+        ),
         ongoing_section=_section(
             "Ongoing", format_ongoing(found, first_seen, as_of.date().isoformat())
         ),

@@ -111,6 +111,7 @@ class PacketBuildTests(PacketTestCase):
             self.assertIn(heading, packet)
         self.assertNotIn("## Watchlist", packet)
         self.assertNotIn("## Stock plan", packet)
+        self.assertNotIn("## Breakdowns", packet)
         self.assertTrue(packet.startswith("**Daily packet, 2026-11-05 09:30 EST."))
         self.assertIn("First packet: nothing to compare with.", packet)
         self.assertRegex(packet, r"\*\*Totals:\*\* E\*TRADE \$\d")

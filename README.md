@@ -71,8 +71,9 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Section | Content |
 |---------|---------|
 | Header | Date, a note on which earlier packet it compares with, and one totals line: E\*TRADE total, cash, direct AI/semi weight and status, broad AI-cycle weight, top-5 weight. |
-| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A lot alert with 3 or fewer days left is marked `NEW` again, with the days left. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. Breakdown and recovery lines from the Band + BX check come last in each group. |
+| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A lot alert with 3 or fewer days left is marked `NEW` again, with the days left. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
 | Ongoing | Conditions you already know about: a single name above the soft limit, or the direct sleeve above its no-add level. |
+| Breakdowns and recoveries (info only) | Holdings whose Band + BX status is a breakdown or a recovery. A change is `NEW` for one day, then holdings with the same status share one `ongoing` line. |
 | Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, the day's price change, and distance from the 52-week high. A dash means the quote is missing or more than four days old. |
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
@@ -88,11 +89,11 @@ Alert kinds:
 | Kind | Fires when |
 |------|-----------|
 | `loss_lt_soon` | A taxable loss lot at or below `harvest_loss_dollars` turns long-term within `lt_soon_days`. |
-| `year_end_harvest` | In December, an account's loss lots in one name sum to `harvest_loss_dollars` or less. Lots already in a `loss_lt_soon` alert are left out. |
+| `year_end_harvest` | In December, an account's loss lots in one name sum to `harvest_loss_dollars` or less. Lots already in a `loss_lt_soon` alert are left out. The countdown is in trading days after today. |
 | `gain_lt_soon` | A taxable gain lot of at least `lt_gain_flag_dollars` turns long-term within `lt_soon_days`. The alert says when to sell and the estimated tax saving. |
 | `hard_cap` | A company, with its share classes added together, is at or above `trim_rules.single_name_hard_cap_pct`. Cash and the `broad_index` sleeve are exempt. |
 | `sleeve_ceiling` | The direct AI/semi sleeve is at or above `cluster_soft_cap_pct`. |
-| `big_move` | A holding moved `big_move_pct` or more since the prior snapshot. |
+| `big_move` | A holding moved `big_move_pct` or more since the prior snapshot. The alert also gives today's change from the prior close. |
 | `drawdown` | The portfolio is down from its tracked peak past a step in `drawdown_steps_pct`. Only the deepest crossed step shows. |
 | `position_change` | A quantity or lot changed since the prior snapshot. The data can't tell a trade from a transfer or a split. |
 
@@ -238,7 +239,7 @@ Each holding gets one status per packet, with the band bottom (the breakdown lin
 | `breakdown at risk` | Today's price is below the band bottom, but no completed close is. |
 | `OK` | None of the above. A name with a red daily band and a green weekly BX can be `OK`, so read the `Trend` column too. |
 
-Only completed closes set `BREAKDOWN WARNING`, `BREAKDOWN CONFIRMED`, or `RECOVERY`. On the day a holding enters one of the three, it gets its own `NEW` line in Act today. After that, the holdings that share a status share one `ongoing` line, with the date each one started. A breakdown that began before the first run is `ongoing` from the start.
+Only completed closes set `BREAKDOWN WARNING`, `BREAKDOWN CONFIRMED`, or `RECOVERY`. On the day a holding enters one of the three, it gets its own `NEW` line in Breakdowns and recoveries (info only). After that, the holdings that share a status share one `ongoing` line, with the date each one started. A breakdown that began before the first run is `ongoing` from the start.
 
 ### Tag the lots you bought on a setup
 

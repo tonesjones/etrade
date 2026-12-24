@@ -110,6 +110,15 @@ Done when:
 - Each holding has one status, and a new breakdown or recovery is `NEW` in Act today for one day. After that, holdings share one ongoing line per status.
 - One live `.\daily.cmd` run shows the section.
 
+### 9. Act today holds only what needs an answer (packet feedback, 2026-12-24)
+
+Moves item 8's breakdown and recovery lines out of Act today.
+
+Done when:
+- Breakdown and recovery lines appear only in their own info-only section, which is left out when empty.
+- A big-move alert also gives the change from the prior close, when the quote is from today.
+- The year-end countdown skips weekends and holidays, and the alert stops after the last trading day.
+
 ### Nice later
 
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.

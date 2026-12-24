@@ -572,7 +572,7 @@ class PacketTests(PacketTestCase):
         self.assertEqual(saved.sectors, {"T01": "Energy"})
         self.assertEqual(set(saved.statuses), {"T01"})  # held names only
 
-    def test_a_warning_reaches_act_today_without_touching_the_alert_state(self):
+    def test_a_warning_gets_its_own_section_without_touching_the_alert_state(self):
         results = synthetic_results()
         total = sum(r["total_value"] for r in results)
         holdings, accounts = briefing.consolidate(results, total)
@@ -590,8 +590,10 @@ class PacketTests(PacketTestCase):
             result = briefing.build_briefing(
                 holdings, accounts, total, AS_OF, "block", results, live_build=True)
         act = result.packet.split("## Act today")[1].split("## ")[0]
-        self.assertIn("- **NEW · T01:** breakdown warning, closed $95.00 below band bottom", act)
-        self.assertNotIn("Cheapest shares", act)
+        self.assertEqual(act.strip(), "_No alerts today._")
+        info = result.packet.split("## Breakdowns and recoveries (info only)")[1].split("## ")[0]
+        self.assertIn("- **NEW · T01:** breakdown warning, closed $95.00 below band bottom", info)
+        self.assertNotIn("Cheapest shares", info)
         self.assertNotIn("## Lots behind", result.packet)
         self.assertFalse([key for key in result.first_seen if "band" in key])
 
