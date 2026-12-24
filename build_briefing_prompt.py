@@ -626,7 +626,7 @@ def render_instructions(context: dict) -> str:
         broad_members=", ".join(policy.sleeves["broad_ai_cycle"]),
         accepted_names=(
             f" I accept {accepted} above the soft limit for now, so don't bring up that weight "
-            "until it reaches the hard cap." if accepted else ""
+            "until it reaches the hard cap, unless you suggest buying more." if accepted else ""
         ),
         owner_profile=format_context_block(context),
     )

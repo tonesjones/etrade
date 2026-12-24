@@ -2,6 +2,10 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-24: AI-cycle ideas carry a warning
+
+- The channel instructions no longer drop an AI-cycle idea when the direct AI/semi sleeve is at its no-add level. The model gives a good idea anyway, with the AI weights from the packet and any limit it would go past. The limits themselves are the same. Run `.\daily.cmd --instructions` and paste the result into your channel.
+
 ## 2026-12-24: ANT and BE count as AI-cycle names
 
 - The `broad_ai_cycle` sleeve in `portfolio_policy.json` now includes ANT and BE. The packet's broad AI-cycle weight and `AI-cycle` tag, and the channel instructions, cover both. The direct AI/semi sleeve and its limits are the same as before. Run `.\daily.cmd --instructions` and paste the result into your channel.
