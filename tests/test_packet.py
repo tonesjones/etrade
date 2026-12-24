@@ -287,6 +287,12 @@ class InstructionsTests(PacketTestCase):
         text = briefing.render_instructions({"accept_above_soft_limit": ["bigx"]})
         self.assertIn("I accept BIGX above the soft limit for now", text)
 
+    def test_a_limit_is_a_warning_on_an_idea_not_a_filter(self):
+        text = briefing.render_instructions({"accept_above_soft_limit": ["BIGX"]})
+        self.assertIn("My limits don't rule out an idea.", text)
+        self.assertNotIn("Don't add AI-cycle exposure", text)
+        self.assertIn("until it reaches the hard cap, unless you suggest buying more.", text)
+
     def test_instructions_say_a_setup_is_not_a_buy(self):
         text = briefing.render_instructions({})
         self.assertIn('`SETUP` means "check the THT chart", not "buy"', text)

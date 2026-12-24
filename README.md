@@ -197,7 +197,7 @@ To have the packet flag good companies that have fallen into a value zone, add a
 ]
 ```
 
-The build uppercases the tickers, drops duplicates (the first entry and its note win), and ignores entries that aren't valid tickers. A name you hold can be on the list too. The packet shows it once, marked `held` with its weight. A name in the `broad_ai_cycle` sleeve is marked `AI-cycle`, so the model can apply the no-add rule.
+The build uppercases the tickers, drops duplicates (the first entry and its note win), and ignores entries that aren't valid tickers. A name you hold can be on the list too. The packet shows it once, marked `held` with its weight. A name in the `broad_ai_cycle` sleeve is marked `AI-cycle`, so the model can warn about concentration.
 
 A name is in the zone when its quote is at least `min_drop_from_high_pct` below its 52-week high. The default is 25. Change the key under `buy_zone` in `portfolio_policy.json`. An older policy file that still has `require_below_sma200` or `rsi_oversold` loads, and the build ignores those keys.
 
