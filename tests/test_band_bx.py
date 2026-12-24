@@ -224,6 +224,11 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(text.count("Warning"), 1)
         self.assertNotIn("Warning", section(rows[1:], state, wednesday, last_session=wednesday,
                                             last_close=tuesday))
+        # After Wednesday's close, a price that stands in for it is reported too.
+        text = section(rows[1:], state, wednesday, last_session=wednesday)
+        self.assertIn("(2026-01-07) is missing", text)
+        self.assertIn("BBB (closes through 2026-01-06)", text)
+        self.assertEqual(text.count("Warning"), 1)
 
     def test_a_too_new_name_gets_only_its_own_line(self):
         for name, new in (
@@ -355,7 +360,9 @@ class StatusTests(unittest.TestCase):
             (bx.HEALTHY_DIP, reading(98.0)), (bx.HEALTHY_DIP, reading(100.0)),
             (bx.OK, reading(103.0)), (bx.WATCH, reading(103.0, **weekly_red)),
             (bx.WATCH, reading(96.5)),  # within 2% of the band bottom
-            (bx.OK, reading(103.0, bx.RED)),
+            (bx.WATCH, reading(103.0, bx.RED)),  # a red daily band is never OK
+            (bx.WATCH, reading(90.0, bx.RED)),
+            (bx.OK, reading(103.0, None)),
         ):
             with self.subTest(expected=expected, close=r.close):
                 state = holding_state([r])
@@ -422,7 +429,7 @@ class StatusTests(unittest.TestCase):
         _r, state, lines = self.run_day([*RISING, 95.0, 112.0, 113.0], state)
         self.assertEqual(lines, [])
 
-    def test_recovery_holds_while_the_weekly_band_is_still_red(self):
+    def test_recovery_lasts_one_close_while_the_weekly_band_is_still_red(self):
         day = START + timedelta(days=30)
         weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
         green = reading(day=day, band=bx.Band(100.0, 105.0, 95.0, bx.GREEN, day),
@@ -430,16 +437,37 @@ class StatusTests(unittest.TestCase):
         prior = {"status": bx.CONFIRMED, "since": START.isoformat()}
         self.assertEqual(bx.closed_status(green, prior), (bx.RECOVERY, day))
         prior = {"status": bx.RECOVERY, "since": day.isoformat()}
-        self.assertEqual(bx.closed_status(green, prior), (bx.RECOVERY, day))
+        self.assertEqual(bx.closed_status(green, prior)[0], bx.HEALTHY_DIP)
+        self.assertEqual(bx.closed_status(green, None)[0], bx.HEALTHY_DIP)
+        self.assertEqual(bx.closed_status(replace(green, weekly_bx=bx.RED), prior)[0], bx.WATCH)
+        # The weekly band still shows, in the trend and in the grade.
+        text = section([green], today=day)
+        self.assertIn("| AAA | HEALTHY DIP |", text)
+        self.assertIn("| weekly band red |", text)
+        self.assertIn("turns band red; weekly band red |", text)
         # A weekly red flip after the daily green one is a new confirmed breakdown.
         later = replace(weekly, since=day + timedelta(days=2))
         self.assertEqual(bx.closed_status(replace(green, weekly_band=later), prior)[0],
                          bx.CONFIRMED)
 
+    def test_a_confirmed_breakdown_with_a_green_daily_band_is_not_a_falling_knife(self):
+        weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
+        for state, words in ((bx.GREEN, "weekly band red. Don't add."),
+                             (bx.RED, "weekly band red. Falling knife: don't add.")):
+            r = reading(state=state, weekly_band=weekly)
+            saved = holding_state([r])
+            self.assertEqual(self.status(r, saved), bx.CONFIRMED)
+            self.assertIn(words, bx.status_alerts([r], saved, START)[0].text)
+
+    def test_no_band_color_is_never_a_breakdown(self):
+        weekly = bx.Band(110.0, 120.0, 100.0, bx.RED, START)
+        r = reading(103.0, None, weekly_band=weekly)
+        self.assertEqual(bx.closed_status(r, None)[0], bx.OK)
+
     def test_a_warning_outlasts_a_green_weekly_bx_until_the_band_is_green(self):
         prior = {"status": bx.WARNING, "since": START.isoformat()}
         self.assertEqual(bx.closed_status(reading(90.0, bx.RED), prior)[0], bx.WARNING)
-        self.assertEqual(bx.closed_status(reading(90.0, bx.RED), None)[0], bx.OK)
+        self.assertEqual(bx.closed_status(reading(90.0, bx.RED), None)[0], bx.WATCH)
 
     def test_a_breakdown_older_than_the_first_run_is_ongoing(self):
         _r, _state, lines = self.run_day([*RISING, 95.0, 95.5])
@@ -502,9 +530,14 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(history.live, ph.Bar(self.TODAY, 100.0, 97.0))
 
     def test_the_official_close_wins_after_the_market_closes(self):
-        for rows, expected in ((self.ROWS, [99.0, 100.0]), (self.ROWS[:1], [99.0, 97.0])):
-            history = self.split(rows, at(self.TODAY, 16))
-            self.assertEqual(([b.close for b in history.bars], history.live), (expected, None))
+        history = self.split(self.ROWS, at(self.TODAY, 16))
+        self.assertEqual(([b.close for b in history.bars], history.live), ([99.0, 100.0], None))
+
+    def test_a_quote_after_the_close_is_not_a_completed_close(self):
+        when = at(self.TODAY, 16, 4)
+        history = self.split(self.ROWS[:1], at(self.TODAY, 16, 5), when)
+        self.assertEqual([b.close for b in history.bars], [99.0])
+        self.assertEqual((history.live, history.live_at), (ph.Bar(self.TODAY, 97.0, 97.0), when))
 
     def test_no_live_bar_without_a_price_from_todays_session(self):
         old = at(date(2026, 11, 4), 16)

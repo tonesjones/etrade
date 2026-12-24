@@ -221,7 +221,7 @@ The last packet section pairs a daily trend band with weekly momentum. Both are 
 | `NO SETUP` | Band red. |
 | `NO GRADE` | No close outside the band yet. |
 
-While the market is open, the check grades each name on the E\*TRADE last price. That price becomes today's daily bar and counts in the current week. The `Last bar` column says `intraday, as of HH:MM ET`, or `close` after 16:00 ET. After the close, the check uses the official close from the price history. A color that changes on an intraday price is marked `provisional`, and the build never saves it. On a day when the market closes early, readings stay `intraday` until 16:00 ET. If a name's last bar is older than the last trading day, the section starts with a warning. During the session, it also warns when the last completed close is missing, and names each holding or watchlist name affected. The statuses still use the closes it has.
+While the market is open, the check grades each name on the E\*TRADE last price. That price becomes today's daily bar and counts in the current week. The `Last bar` column says `intraday, as of HH:MM ET`, or `close` after 16:00 ET. After the close, the check uses the official close from the price history. Until that close is posted, the E\*TRADE price stays `intraday` and sets no status. A color that changes on an intraday price is marked `provisional`, and the build never saves it. On a day when the market closes early, readings stay `intraday` until 16:00 ET. If a name's last bar is older than the last trading day, the section starts with a warning. It also warns when the last completed close is missing, and names each holding or watchlist name affected. The statuses still use the closes it has.
 
 A name with fewer than 28 daily or weekly bars gets one `too new to read` line, with no grade, status, or exit row.
 
@@ -232,12 +232,14 @@ Each holding gets one status per packet, with the band bottom (the breakdown lin
 | Status | Meaning |
 |--------|---------|
 | `HEALTHY DIP` | Daily band green, weekly BX green, and the price between the band bottom and the middle. |
-| `WATCH` | Daily band green with weekly BX red, or a price within 2% of the band bottom. `WATCH` takes priority over `HEALTHY DIP`. |
+| `WATCH` | Daily band green with weekly BX red, or a price within 2% of the band bottom. `WATCH` takes priority over `HEALTHY DIP`. A red daily band that isn't in a breakdown is also `WATCH`. |
 | `BREAKDOWN WARNING` | A daily close below the band bottom with weekly BX red. It lasts until the daily band turns green or the weekly band turns red. |
 | `BREAKDOWN CONFIRMED` | A completed weekly close with the weekly band red. The weekly band uses the daily formula on weekly closes. |
-| `RECOVERY` | The daily band turned green after a breakdown. It lasts for one close, or until the weekly band is no longer red. |
+| `RECOVERY` | The daily band turned green after a breakdown. It lasts for one close, then the normal status returns. |
 | `breakdown at risk` | Today's price is below the band bottom, but no completed close is. |
-| `OK` | None of the above. A name with a red daily band and a green weekly BX can be `OK`, so read the `Trend` column too. |
+| `OK` | None of the above. A red daily band is never `OK`. |
+
+While the weekly band is red, the `Trend` column says `weekly band red`, and so does the next trigger of a `SETUP` or `WAIT` grade. The grade itself doesn't change.
 
 Only completed closes set `BREAKDOWN WARNING`, `BREAKDOWN CONFIRMED`, or `RECOVERY`. On the day a holding enters one of the three, it gets its own `NEW` line in Breakdowns and recoveries (info only). After that, the holdings that share a status share one `ongoing` line, with the date each one started. A breakdown that began before the first run is `ongoing` from the start.
 

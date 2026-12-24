@@ -38,7 +38,7 @@ class Bar:
 
 @dataclass(frozen=True)
 class History:
-    """Completed daily bars, plus today's partial bar while the market is open."""
+    """Completed daily bars, plus today's bar while its official close isn't known."""
 
     bars: list[Bar]
     live: Bar | None = None
@@ -75,8 +75,8 @@ def split_session(bars: list[Bar], quote: Quote | None, now: datetime) -> Histor
     """Separate completed closes from today's bar, and price today's bar from E*TRADE.
 
     During the session the quote replaces any bar dated today and only today's high is
-    kept from it. After the close the history's own bar is the official close, so the
-    quote only fills in for a missing one.
+    kept from it. After the close the history's own bar is the official close. Until it
+    is posted, the quote stays a live price, because it may be an after-hours trade.
     """
     now = now.astimezone(ET)
     today = now.date()
@@ -92,7 +92,7 @@ def split_session(bars: list[Bar], quote: Quote | None, now: datetime) -> Histor
     if not is_trading_day(today) or now.time() < MARKET_CLOSE:
         return History(earlier)
     if todays is None and fresh:
-        todays = Bar(today, quote.last, quote.last)
+        return History(earlier, Bar(today, quote.last, quote.last), quoted_at)
     return History(earlier + [todays] if todays else earlier)
 
 
