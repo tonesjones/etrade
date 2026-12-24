@@ -277,7 +277,8 @@ class BandState:
     """What the JSON file holds between runs. All of it comes from completed closes.
 
     ``baseline`` is the set of states from the last run on earlier closes, so a rebuild on
-    the same closes shows the same flips. ``status_baseline`` does the same for statuses.
+    the same closes shows the same flips. ``status_baseline`` does the same for statuses,
+    name by name, because one name's close can be posted before another's.
     """
 
     closes_through: str
@@ -336,14 +337,17 @@ def next_state(
     through = max(r.day for r in readings).isoformat()
     same_closes = through == saved.closes_through
     baseline = saved.baseline if same_closes else saved.states
-    before = saved.status_baseline if same_closes else saved.statuses
     # A name that failed to load today keeps its last known state.
     states = saved.states | {r.symbol: r.states() for r in readings}
     statuses = {s: entry for s, entry in saved.statuses.items() if s in held}
+    before = {s: entry for s, entry in saved.status_baseline.items() if s in held}
     for r in readings:
         if r.symbol in held and not r.too_new:
+            last = saved.statuses.get(r.symbol)
+            if last and last["through"] < r.day.isoformat():
+                before[r.symbol] = last
             statuses[r.symbol] = _status_entry(
-                r, before.get(r.symbol), saved.statuses.get(r.symbol), today or r.day
+                r, before.get(r.symbol), last, today or r.day
             )
     return BandState(through, states, baseline, sectors, statuses, before)
 
