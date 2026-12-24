@@ -119,8 +119,16 @@ Done when:
 - A big-move alert also gives the change from the prior close, when the quote is from today.
 - The year-end countdown skips weekends and holidays, and the alert stops after the last trading day.
 
+### 10. Band + BX statuses hide less (outside review, 2026-12-24)
+
+Done when:
+- A red daily band is never `OK`, and `RECOVERY` lasts one close.
+- A red weekly band is named in the `Trend` column and beside a `SETUP` or `WAIT` grade, without changing the grade.
+- Only an official close sets a status, and a name with no band color is never in a breakdown.
+
 ### Nice later
 
+- Backtest the Band + BX rules before changing a width, a threshold, or the BX formula, or letting a red weekly band block `SETUP`.
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
 - Pull earnings dates from a data source instead of model research.
 - Remove the dead helpers: `tax_bucket_label()`, `format_taxable_cost_table()`, and `portfolio_policy.POLICY`.

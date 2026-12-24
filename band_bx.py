@@ -38,6 +38,7 @@ AT_RISK = "breakdown at risk"  # intraday only, never saved
 BREAKDOWNS = (WARNING, CONFIRMED)
 ALERTING = (*BREAKDOWNS, RECOVERY)
 TREND_RED = "Trend red (info only, not a sell signal)"
+WEEKLY_BAND_RED = "weekly band red"
 INFO_ONLY = "Info only, not a sell order."
 MAX_PROBLEMS_SHOWN = 6
 FOOTER = (
@@ -82,6 +83,10 @@ class Reading:
     @property
     def too_new(self) -> bool:
         return any(r.band is None or r.weekly_bx is None for r in (self, self.settled))
+
+    @property
+    def weekly_band_red(self) -> bool:
+        return self.weekly_band is not None and self.weekly_band.state == RED
 
     @property
     def pct_from_bottom(self) -> float:
@@ -215,16 +220,19 @@ def grade(r: Reading) -> tuple[str, str]:
         return "NO GRADE", "needs more weekly history"
     if r.weekly_bx == RED:
         return "SKIP", "weekly BX turns green"
+    note = f"; {WEEKLY_BAND_RED}" if r.weekly_band_red else ""
     if r.testing:
-        return "SETUP", f"at the middle; close < {_usd(band.bottom)} turns band red"
+        return "SETUP", f"at the middle; close < {_usd(band.bottom)} turns band red{note}"
     if r.pct_from_middle > 0:
-        return "WAIT", f"pullback to {_usd(band.middle)} middle (limit)"
-    return "WAIT", f"below the middle; close back near {_usd(band.middle)}"
+        return "WAIT", f"pullback to {_usd(band.middle)} middle (limit){note}"
+    return "WAIT", f"below the middle; close back near {_usd(band.middle)}{note}"
 
 
 def _calm_status(r: Reading) -> str:
     """The status of a name that isn't in a breakdown or a recovery."""
     green = r.band.state == GREEN
+    if r.band.state == RED:
+        return WATCH
     if abs(r.pct_from_bottom) <= NEAR_BOTTOM_PCT or (green and r.weekly_bx == RED):
         return WATCH
     if green and r.weekly_bx == GREEN and r.band.bottom < r.close <= r.band.middle:
@@ -236,22 +244,22 @@ def closed_status(r: Reading, prior: dict | None) -> tuple[str, date]:
     """The status on completed closes, and the date of the event behind it.
 
     ``prior`` is the saved status from the last run on earlier closes. A warning lasts until
-    the daily band turns green, even if the weekly BX turns green first. While the weekly
-    band is red, the later of its red flip and the daily green flip decides between a
-    confirmed breakdown and a recovery, so the status can't alternate every week.
+    the daily band turns green, even if the weekly BX turns green first. A recovery lasts
+    one close. While the weekly band is red, a daily green flip later than the weekly red
+    one ends the confirmed breakdown, so the status can't alternate every week.
     """
     band, weekly = r.band, r.weekly_band
     broken = bool(prior) and prior["status"] in BREAKDOWNS
-    weekly_red = weekly is not None and weekly.state == RED
     if band.state == GREEN:
-        if weekly_red and band.since <= weekly.since:
+        if r.weekly_band_red and band.since <= weekly.since:
             return CONFIRMED, weekly.since
-        if weekly_red or (broken and band.since > date.fromisoformat(prior["since"])):
+        if broken and band.since > date.fromisoformat(prior["since"]):
             return RECOVERY, band.since
-    elif weekly_red:
-        return CONFIRMED, weekly.since
-    elif band.state == RED and (broken or r.weekly_bx == RED):
-        return WARNING, band.since
+    elif band.state == RED:
+        if r.weekly_band_red:
+            return CONFIRMED, weekly.since
+        if broken or r.weekly_bx == RED:
+            return WARNING, band.since
     return _calm_status(r), r.day
 
 
@@ -383,7 +391,8 @@ def status_alerts(readings: list[Reading], state: BandState, today: date) -> lis
         if status == WARNING:
             text += f"weekly BX {r.weekly_bx.lower()}."
         elif status == CONFIRMED:
-            text += "weekly band red. Falling knife: don't add."
+            warning = "Falling knife: don't add." if r.band.state == RED else "Don't add."
+            text += f"{WEEKLY_BAND_RED}. {warning}"
         else:
             text += f"daily band green since {r.band.since.isoformat()}."
         found.append(
@@ -459,16 +468,18 @@ def _statuses(readings: list[Reading], state: BandState, tagged: set[str]) -> li
         entry = state.statuses.get(r.symbol)
         if not entry:
             continue
-        trend = "—"
+        trend = []
         if r.band.state == RED and r.symbol not in tagged:
-            trend = TREND_RED
+            trend.append(TREND_RED)
             if r.settled.band.state != RED:
-                trend += ", provisional"
+                trend.append("provisional")
+        if r.weekly_band_red:
+            trend.append(WEEKLY_BAND_RED)
         high = r.swing_high
         prior = f"{_usd(high.high)} ({high.day.isoformat()})" if high else "—"
         rows.append(
             f"| {r.symbol} | {shown_status(r, entry['status'])} | {_usd(r.band.bottom)} | "
-            f"{r.pct_from_bottom:+.1f}% | {prior} | {trend} |"
+            f"{r.pct_from_bottom:+.1f}% | {prior} | {', '.join(trend) or '—'} |"
         )
     if not rows:
         return []
@@ -545,10 +556,11 @@ def format_band_bx(
             f"({last_session.isoformat()}):** {', '.join(stale)}.",
             "",
         ]
-    # During the session, today's intraday bar hides a missing close from the check above.
+    # Today's provisional bar hides a missing close from the check above.
     missing = [
         f"{r.symbol} (closes through {r.settled.day.isoformat()})"
-        for r in every if last_close < last_session and r.settled.day < last_close
+        for r in every
+        if r.settled.day < last_close and (r.provisional or last_close < last_session)
     ]
     if missing:
         lines += [

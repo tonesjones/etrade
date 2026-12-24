@@ -2,6 +2,15 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-24: Band + BX statuses hide less
+
+- A holding with a red daily band shows `WATCH` or a breakdown, never `OK`.
+- `RECOVERY` lasts one close, then the normal status returns. Before, it stayed until the weekly band was no longer red and hid `WATCH` and `HEALTHY DIP`.
+- While the weekly band is red, the `Trend` column and the next trigger of a `SETUP` or `WAIT` grade say `weekly band red`. The grades are the same as before.
+- A confirmed breakdown says "Falling knife" only when the daily band is red too.
+- After 16:00 ET, an E\*TRADE price no longer counts as the completed close when Yahoo hasn't posted it. The name stays `intraday`, and the section warns that the close is missing.
+- A name with no band color yet no longer shows `BREAKDOWN CONFIRMED`.
+
 ## 2026-12-24: Act today holds only what needs an answer
 
 - Breakdown and recovery lines moved from Act today to a new section, Breakdowns and recoveries (info only).
