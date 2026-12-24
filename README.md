@@ -221,7 +221,7 @@ The last packet section pairs a daily trend band with weekly momentum. Both are 
 | `NO SETUP` | Band red. |
 | `NO GRADE` | No close outside the band yet. |
 
-While the market is open, the check grades each name on the E\*TRADE last price. That price becomes today's daily bar and counts in the current week. The `Last bar` column says `intraday, as of HH:MM ET`, or `close` after 16:00 ET. After the close, the check uses the official close from the price history. A color that changes on an intraday price is marked `provisional`, and the build never saves it. On a day when the market closes early, readings stay `intraday` until 16:00 ET. If a name's last bar is older than the last trading day, the section starts with a warning.
+While the market is open, the check grades each name on the E\*TRADE last price. That price becomes today's daily bar and counts in the current week. The `Last bar` column says `intraday, as of HH:MM ET`, or `close` after 16:00 ET. After the close, the check uses the official close from the price history. A color that changes on an intraday price is marked `provisional`, and the build never saves it. On a day when the market closes early, readings stay `intraday` until 16:00 ET. If a name's last bar is older than the last trading day, the section starts with a warning. During the session, it also warns when the last completed close is missing, and names each holding or watchlist name affected. The statuses still use the closes it has.
 
 A name with fewer than 28 daily or weekly bars gets one `too new to read` line, with no grade, status, or exit row.
 

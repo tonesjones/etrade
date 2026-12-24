@@ -170,9 +170,11 @@ def holding_state(rows, saved=bx.EMPTY_STATE, today=START, sectors=None):
     return bx.next_state(saved, rows, sectors or {}, {r.symbol for r in rows}, today)
 
 
-def section(rows, state=None, today=START, lots=(), last_session=None, problems=()):
+def section(rows, state=None, today=START, lots=(), last_session=None, problems=(),
+            last_close=None):
     state = state or holding_state(rows, today=today)
-    return bx.format_band_bx(rows, problems, state, today, last_session or today, list(lots))
+    return bx.format_band_bx(rows, problems, state, today, last_session or today,
+                             last_close or last_session or today, list(lots))
 
 
 class FormatTests(unittest.TestCase):
@@ -207,6 +209,21 @@ class FormatTests(unittest.TestCase):
         text = section([reading()], last_session=START + timedelta(days=1))
         self.assertIn("last trading day (2026-01-06):** AAA (2026-01-05).", text)
         self.assertNotIn("Warning", section([reading()]))
+
+    def test_a_live_bar_does_not_hide_a_missing_close(self):
+        # Wednesday intraday. AAA's closes stop at Monday; BBB has Tuesday's.
+        tuesday, wednesday = START + timedelta(days=1), START + timedelta(days=2)
+        rows = [replace(reading(symbol=symbol), day=wednesday, live_at=at(wednesday, 12),
+                        closed=replace(reading(symbol=symbol), day=day))
+                for symbol, day in (("AAA", START), ("BBB", tuesday))]
+        state = holding_state(rows)
+        text = section(rows, state, wednesday, last_session=wednesday, last_close=tuesday)
+        self.assertEqual(text.splitlines()[0],
+                         "**Warning: the last completed close (2026-01-06) is missing, so statuses "
+                         "and flips may be behind:** AAA (closes through 2026-01-05).")
+        self.assertEqual(text.count("Warning"), 1)
+        self.assertNotIn("Warning", section(rows[1:], state, wednesday, last_session=wednesday,
+                                            last_close=tuesday))
 
     def test_a_too_new_name_gets_only_its_own_line(self):
         for name, new in (
@@ -505,6 +522,9 @@ class HistoryTests(unittest.TestCase):
         monday = date(2026, 12, 28)
         self.assertEqual(cal.last_trading_day(at(monday, 9, 29)), date(2026, 12, 24))
         self.assertEqual(cal.last_trading_day(at(monday, 9, 30)), monday)
+        for hour, minute, closed in ((9, 29, date(2026, 12, 24)), (9, 30, date(2026, 12, 24)),
+                                     (15, 59, date(2026, 12, 24)), (16, 0, monday)):
+            self.assertEqual(cal.last_completed_session(at(monday, hour, minute)), closed)
 
     def test_bad_histories_become_problems(self):
         replies = {

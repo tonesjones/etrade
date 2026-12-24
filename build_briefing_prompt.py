@@ -66,7 +66,7 @@ from get_portfolio import (
     save_portfolio_block,
     term_from_lot,
 )
-from market_calendar import last_trading_day
+from market_calendar import last_completed_session, last_trading_day
 from market_data import MARKET_SYMBOLS, MAX_QUOTE_AGE_DAYS, Quote, fetch_quotes, is_stale
 from portfolio_policy import active_policy, load_policy, set_active_policy
 from price_history import fetch_history, fetch_sectors
@@ -861,7 +861,7 @@ def build_briefing(
             "Band + BX pullback check (estimates)",
             format_band_bx(
                 readings, history_problems, band_state, today, last_trading_day(as_of),
-                setup_lots, lot_problems,
+                last_completed_session(as_of), setup_lots, lot_problems,
             ),
         ),
     )

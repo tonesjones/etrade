@@ -531,7 +531,7 @@ def _capped(items) -> str:
 
 def format_band_bx(
     readings: list[Reading], problems, state: BandState, today: date, last_session: date,
-    lots: list[SetupLot] = (), lot_problems=(),
+    last_close: date, lots: list[SetupLot] = (), lot_problems=(),
 ) -> str:
     """Section body, or an empty string when there is nothing to report."""
     if not readings and not problems and not lot_problems:
@@ -543,6 +543,17 @@ def format_band_bx(
         lines += [
             f"**Warning: the last bar is older than the last trading day "
             f"({last_session.isoformat()}):** {', '.join(stale)}.",
+            "",
+        ]
+    # During the session, today's intraday bar hides a missing close from the check above.
+    missing = [
+        f"{r.symbol} (closes through {r.settled.day.isoformat()})"
+        for r in every if last_close < last_session and r.settled.day < last_close
+    ]
+    if missing:
+        lines += [
+            f"**Warning: the last completed close ({last_close.isoformat()}) is missing, so "
+            f"statuses and flips may be behind:** {', '.join(missing)}.",
             "",
         ]
     if readings:
