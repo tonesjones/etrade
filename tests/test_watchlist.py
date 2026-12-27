@@ -195,6 +195,17 @@ class SecHistoryOnceTests(WatchlistTestCase):
         self.assertIn("- No SEC history: WLA: no usable annual revenue.", packet)
         self.assertEqual(self.day(2, ({}, []))[1], [])
 
+    def test_a_day_without_a_quote_does_not_end_the_stay(self):
+        self.day(0, ({"WLA": self.HISTORY}, []))
+        as_of = AS_OF + timedelta(days=1)
+        with patch.object(briefing, "save_portfolio_block"):
+            built = self.build_with(["WLA"], [], as_of=as_of)
+            briefing.save_briefing_result(built, "block", as_of)
+        self.assertIn("No price data: WLA", built.packet)
+        packet, asked = self.day(2, ({}, []))
+        self.assertEqual(asked, [])
+        self.assertIn("In the zone since 2026-11-05.", packet)
+
     def test_a_failed_rebuild_on_the_first_day_is_tried_again(self):
         self.day(0, ({"WLA": self.HISTORY}, []))
         self.assertNotIn("Fiscal years", self.day(0, ({}, ["WLA: TimeoutError"]))[0])

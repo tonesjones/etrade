@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -34,13 +35,16 @@ MAX_YEAR_AGE_DAYS = 500
 REVENUE = (
     "RevenuesNetOfInterestExpense",
     "Revenues",
+    "RegulatedAndUnregulatedOperatingRevenue",  # utilities
     "RevenueFromContractWithCustomerExcludingAssessedTax",
     "RevenueFromContractWithCustomerIncludingAssessedTax",
     "Revenue",  # IFRS
 )
-# A lender whose only revenue tag is a contract one reports fees there, not its total.
+# Contract revenue may be only a part of the total. It isn't used when the same filing shows
+# that: a lender reports fees there, and some companies have a larger total under another tag.
 CONTRACT_PREFIX = "RevenueFromContract"
 LENDER = "NoninterestIncome"
+OTHER_TOTAL = re.compile(r"^(?!Cost|IncreaseDecrease|BusinessAcquisition|.*Deferred).*Revenues?$")
 GROSS = ("GrossProfit",)
 OPERATING = ("OperatingIncomeLoss", "ProfitLossFromOperatingActivities")
 NET = ("NetIncomeLoss", "ProfitLossAttributableToOwnersOfParent", "ProfitLoss")
@@ -91,7 +95,8 @@ def _latest_filing(facts: dict, forms: tuple[str, ...], days: tuple[int, int]) -
     """
     filings: dict[str, Tags] = {}
     newest: dict[str, tuple[date, str]] = {}
-    for name in (*REVENUE, *GROSS, *OPERATING, *NET, LENDER):
+    others = {name for name in facts if OTHER_TOTAL.match(name)}
+    for name in {*REVENUE, *GROSS, *OPERATING, *NET, LENDER} | others:
         for currency, reported in facts.get(name, {}).get("units", {}).items():
             for fact in reported:
                 if not (fact.get("form") or "").startswith(forms):
@@ -110,14 +115,23 @@ def _latest_filing(facts: dict, forms: tuple[str, ...], days: tuple[int, int]) -
     return filings[max(newest, key=newest.get)] if newest else {}
 
 
+def _is_partial(tags: Tags, currency: str, contract: dict[Period, float]) -> bool:
+    """True when the filing shows that its contract revenue isn't the whole of its revenue."""
+    latest = max(contract, key=lambda period: period[1])
+    return LENDER in tags or any(
+        by_currency.get(currency, {}).get(latest, 0) > contract[latest] * 1.001
+        for name, by_currency in tags.items() if OTHER_TOTAL.match(name)
+    )
+
+
 def _results(tags: Tags) -> tuple[str, list[Results]]:
     """Currency and results by period, oldest first, from the figures of one filing."""
     options = []
     for name in REVENUE:
-        if name.startswith(CONTRACT_PREFIX) and LENDER in tags:
-            continue
         for currency, periods in tags.get(name, {}).items():
             if positive := {period: value for period, value in periods.items() if value > 0}:
+                if name.startswith(CONTRACT_PREFIX) and _is_partial(tags, currency, positive):
+                    continue
                 options.append((currency, positive))
     if not options:
         return "", []

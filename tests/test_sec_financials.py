@@ -75,7 +75,8 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([y.revenue for y in data.years], [9e9])
 
     def test_a_total_beats_contract_revenue(self):
-        for total in ("RevenuesNetOfInterestExpense", "Revenues"):
+        for total in ("RevenuesNetOfInterestExpense", "Revenues",
+                      "RegulatedAndUnregulatedOperatingRevenue"):
             with self.subTest(total=total):
                 data = sec.parse_facts(payload(**{
                     CONTRACT: tag(*years(1, 1)), total: tag(*years(3, 4))}), TODAY)
@@ -85,6 +86,18 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             sec.parse_facts(payload(**{
                 CONTRACT: tag(*years(1, 1)), "NoninterestIncome": tag(*years(2, 2))}), TODAY)
+
+    def test_contract_revenue_below_an_unlisted_total_is_not_used(self):
+        contract = tag(*years(3, 4))
+        with self.assertRaises(LookupError):
+            sec.parse_facts(payload(**{
+                CONTRACT: contract, "SomeIndustryOperatingRevenue": tag(*years(4, 5))}), TODAY)
+        for harmless in ("CostOfRevenue", "IncreaseDecreaseInDeferredRevenue",
+                         "BusinessAcquisitionsProFormaRevenue"):
+            with self.subTest(harmless=harmless):
+                data = sec.parse_facts(payload(**{
+                    CONTRACT: contract, harmless: tag(*years(4, 5))}), TODAY)
+                self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
 
     def test_a_zero_never_hides_revenue_in_another_tag(self):
         zero = fact("2025-12-31", 0)

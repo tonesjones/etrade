@@ -204,7 +204,7 @@ A name is in the zone when its quote is at least `min_drop_from_high_pct` below 
 
 Each line shows the drop and the 52-week high with its date, then the 52-week low, the P/E when E\*TRADE reports one, and the last price with its date.
 
-Each line is marked `NEW` the first day the name is in the zone, then `In the zone since <date>`. The build records the date in `briefings/alert_state.json` under the key `buy_zone:<TICKER>`, and a name that leaves the zone loses its key. A name with no quote, or with a quote more than four days old, never counts as in the zone. The packet lists it under `No price data`.
+Each line is marked `NEW` the first day the name is in the zone, then `In the zone since <date>`. The build records the date in `briefings/alert_state.json` under the key `buy_zone:<TICKER>`, and a name that leaves the zone loses its key. A name with no quote, or with a quote more than four days old, never counts as in the zone. The packet lists it under `No price data`, and it keeps its recorded date.
 
 Each batch of 25 symbols is one quote request, so a long watchlist adds little.
 
@@ -223,7 +223,7 @@ Each name gets up to two more lines, once per stay in the zone. They normally ap
 - **Fiscal years:** revenue and gross, operating, and net margin for the years in the latest annual report, usually three, oldest first. A dash means the filing doesn't report the figure.
 - **Quarter:** the latest quarter's revenue change on the year-ago quarter, and the operating margin for both. The line appears only when the quarter is newer than the last fiscal year. Most foreign companies don't file quarterly figures in this data, so they have no such line.
 
-The SEC's data can trail a company's latest report by a quarter or more, and some foreign companies, such as TSM, may have no recent annual revenue in it. Amounts are in the currency the company reports in. All the years come from one filing, and the quarter and its year-ago figure from another, so a spin-off or a restatement doesn't look like a change in the business. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
+The SEC's data can trail a company's latest report by a quarter or more, and some foreign companies, such as TSM, may have no recent annual revenue in it. Amounts are in the currency the company reports in. All the years come from one filing, and the quarter and its year-ago figure from another, so a spin-off or a restatement doesn't look like a change in the business. If a request fails, or a company has no recent annual revenue in the data, or its filing shows that the available figure is only part of its revenue, a `No SEC history` line says so and the build continues.
 
 ## Read the Band + BX check
 

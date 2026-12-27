@@ -279,10 +279,12 @@ class EarningsTests(PacketTestCase):
         lines = self.lines({"AAA": 30, "BBB": None, "CCC": -3}, held=["AAA", "BBB", "CCC"])
         self.assertEqual(lines, [])
 
-    def test_no_dates_at_all_is_one_line_and_no_quotes_is_nothing(self):
+    def test_no_dates_at_all_is_one_line_with_or_without_quotes(self):
         self.assertEqual(self.lines({"AAA": None, "BBB": None}, held=["AAA", "BBB"]),
                          ["- E*TRADE returned no coming earnings dates."])
-        self.assertEqual(self.lines({}, held=["AAA"]), [])
+        self.assertEqual(self.lines({}, held=["AAA"]),
+                         ["- E*TRADE returned no coming earnings dates."])
+        self.assertEqual(self.lines({}), [])
         self.assertEqual(self.lines({"SPY": None}), [])  # a market line, not a holding
 
     def test_the_section_reaches_the_packet(self):

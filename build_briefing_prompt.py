@@ -73,7 +73,13 @@ from price_history import fetch_history, fetch_sectors
 from sec_financials import EMAIL_KEY, contact_email, fetch_financials
 from setup_lots import load_setup_lots
 from trim_rules import load_snapshot_history, portfolio_signal
-from watchlist import SEC_PREFIX, evaluate_watchlist, format_watchlist, parse_watchlist
+from watchlist import (
+    KEY_PREFIX,
+    SEC_PREFIX,
+    evaluate_watchlist,
+    format_watchlist,
+    parse_watchlist,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUT_DIR = PROJECT_ROOT / "prompts"
@@ -692,8 +698,11 @@ EARNINGS_WINDOW_DAYS = 14
 
 def format_earnings(quotes: dict[str, Quote], held: set[str], watched: set[str], today) -> str:
     """Names that report soon, by date. One warning line when E*TRADE gave no dates at all."""
-    names = sorted(s for s in held | watched if s in quotes)
-    dates = {s: day for s in names if (day := quotes[s].next_earnings) and day >= today}
+    names = sorted(held | watched)
+    dates = {
+        s: day for s in names
+        if s in quotes and (day := quotes[s].next_earnings) and day >= today
+    }
     if names and not dates:
         return "- E*TRADE returned no coming earnings dates."
     by_day: dict = defaultdict(list)
@@ -827,6 +836,10 @@ def build_briefing(
     zone = evaluate_watchlist(watch_entries, quotes, as_of.date())
     for key in zone.keys():
         first_seen[key] = saved_state.get(key, as_of.date().isoformat())
+    # A day without a quote doesn't end a stay in the zone.
+    for key in (prefix + s for s in zone.missing for prefix in (KEY_PREFIX, SEC_PREFIX)):
+        if key in saved_state:
+            first_seen[key] = saved_state[key]
 
     saved_band = load_band_state(OUT_DIR / BAND_STATE_NAME)
     sectors = saved_band.sectors
