@@ -388,6 +388,16 @@ class BriefingPolicyTests(unittest.TestCase):
                 text = briefing.format_research_records({"research": {"ABC": {"sources": sources}}})
                 self.assertIn(shown, text)
 
+    def test_key_metrics_reach_the_instructions(self):
+        record = {"valuation_or_entry": "P/E 20", "key_metrics": ["FCF margin 30%", "ROIC 18%"],
+                  "sources": ["10-K"]}
+        text = briefing.render_instructions({"research": {"ABC": record}})
+        self.assertIn("| Valuation / entry | Key metrics | Sources |", text)
+        self.assertIn("| P/E 20 | FCF margin 30%; ROIC 18% | 10-K |", text)
+        header, rule, row = [line for line in text.splitlines() if line.startswith("|")]
+        self.assertEqual(header.count("|"), row.count("|"))
+        self.assertEqual(header.count("|"), rule.count("|"))
+
     def test_blank_owner_profile_counts_as_not_supplied(self):
         blank = {"owner_profile": {"horizon": "", "marginal_tax_rate": "UNKNOWN"}}
         self.assertIn("**Owner profile:** not supplied", briefing.format_context_block(blank))

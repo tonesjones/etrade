@@ -279,23 +279,27 @@ def format_owner_profile(context: dict) -> str:
     return "\n".join(lines)
 
 
+def _joined(value) -> str:
+    """One item, or a list of them, as text for a table cell."""
+    items = value if isinstance(value, list) else [value] if value else []
+    return "; ".join(map(str, items)) or "UNKNOWN"
+
+
 def format_research_records(context: dict) -> str:
     records = context["research"]
     rows = []
     for ticker, record in sorted(records.items()):
         if not isinstance(record, dict):
             continue
-        sources = record.get("sources") or []
-        if not isinstance(sources, list):
-            sources = [sources]
         rows.append(
-            "| {ticker} | {reviewed} | {view} | {basis} | {valuation} | {sources} | {trigger} | {missing} |".format(
+            "| {ticker} | {reviewed} | {view} | {basis} | {valuation} | {metrics} | {sources} | {trigger} | {missing} |".format(
                 ticker=ticker.upper(),
                 reviewed=record.get("reviewed_at") or "UNKNOWN",
                 view=record.get("fundamental_view") or "UNKNOWN",
                 basis=record.get("decision_basis") or "UNKNOWN",
                 valuation=record.get("valuation_or_entry") or "UNKNOWN",
-                sources="; ".join(map(str, sources)) or "UNKNOWN",
+                metrics=_joined(record.get("key_metrics")),
+                sources=_joined(record.get("sources")),
                 trigger=record.get("decision_trigger") or "UNKNOWN",
                 missing=record.get("missing_information") or "none recorded",
             )
@@ -303,8 +307,8 @@ def format_research_records(context: dict) -> str:
     if not rows:
         return "_No usable research records supplied._"
     return (
-        "| Ticker | Reviewed | Fundamental view | Decision basis | Valuation / entry | Sources | Decision trigger | Missing information |\n"
-        "|---|---|---|---|---|---|---|---|\n"
+        "| Ticker | Reviewed | Fundamental view | Decision basis | Valuation / entry | Key metrics | Sources | Decision trigger | Missing information |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
         + "\n".join(rows)
     )
 
