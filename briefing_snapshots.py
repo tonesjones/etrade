@@ -59,11 +59,11 @@ def _lot_order(lot: dict) -> tuple:
     return lot.get("acquired") or "", lot.get("quantity") or 0.0, lot.get("total_cost") or 0.0
 
 
-def _sized_snapshot_symbols(today: dict, prior: dict, rows_key: str) -> set[str]:
+def _sized_symbols(today: dict, prior: dict) -> set[str]:
     symbols = set()
     for snap in (prior, today):
         values: dict[str, float] = {}
-        for row in snap.get(rows_key) or []:
+        for row in snap.get("positions") or []:
             symbol = row.get("symbol") or ""
             values[symbol] = values.get(symbol, 0.0) + (row.get("market_value") or 0.0)
         symbols.update(
@@ -72,30 +72,6 @@ def _sized_snapshot_symbols(today: dict, prior: dict, rows_key: str) -> set[str]
             and value >= active_policy().analyze_market_value_floor
         )
     return symbols
-
-
-def _changed_observation_symbols(today: dict, prior: dict | None) -> set[str]:
-    if not prior:
-        return set()
-    previous = _positions_by_key(prior)
-    current = _positions_by_key(today)
-    changed = set()
-    for key in set(previous) | set(current):
-        old = previous.get(key)
-        new = current.get(key)
-        row = new or old or {}
-        symbol = row.get("symbol") or ""
-        if not symbol or is_cash_symbol(symbol):
-            continue
-        if old is None or new is None:
-            changed.add(symbol)
-            continue
-        old_qty = float(old.get("quantity") or 0.0)
-        new_qty = float(new.get("quantity") or 0.0)
-        tolerance = max(1e-6, abs(old_qty) * 1e-8)
-        if abs(new_qty - old_qty) > tolerance or _lot_identity(old) != _lot_identity(new):
-            changed.add(symbol)
-    return changed & _sized_snapshot_symbols(today, prior, "positions")
 
 
 def snapshot_dict(holdings, metrics: dict, as_of: datetime) -> dict:
@@ -108,7 +84,6 @@ def snapshot_dict(holdings, metrics: dict, as_of: datetime) -> dict:
         "broad_w": metrics["broad_w"],
         "cash_w": metrics["cash_w"],
         "top5_w": metrics["top5_w"],
-        "breaches": metrics.get("breaches") or [],
         "holdings": [
             {
                 "symbol": h["symbol"],
@@ -122,14 +97,17 @@ def snapshot_dict(holdings, metrics: dict, as_of: datetime) -> dict:
     }
 
 
-def save_weights_snapshot(snap: dict, as_of: datetime, briefings_dir: Path) -> Path:
+def save_snapshot(kind: str, snap: dict, as_of: datetime, briefings_dir: Path) -> None:
+    """Write ``weights_<date>.json`` or ``observations_<date>.json``."""
     briefings_dir.mkdir(exist_ok=True)
-    dated = briefings_dir / f"weights_{as_of.strftime('%Y-%m-%d')}.json"
-    latest = briefings_dir / "weights_latest.json"
-    text = json.dumps(snap, indent=2)
-    atomic_write_text(dated, text)
-    atomic_write_text(latest, text)
-    return dated
+    path = briefings_dir / f"{kind}_{as_of.strftime('%Y-%m-%d')}.json"
+    atomic_write_text(path, json.dumps(snap, indent=2))
+
+
+def snapshot_day(snap: dict | None) -> str:
+    """The snapshot's date as text, or an empty string."""
+    snap = snap or {}
+    return str(snap.get("date") or snap.get("as_of") or "")[:10]
 
 
 def _account_ref(result: dict) -> str:
@@ -175,7 +153,6 @@ def observation_snapshot_dict(results, as_of: datetime) -> dict:
                     "account_ref": account_ref,
                     "account": account,
                     "tax_bucket": tax_bucket,
-                    "position_id": str(holding.get("position_id") or ""),
                     "symbol": symbol,
                     "quantity": holding.get("quantity") or 0.0,
                     "price": holding.get("price") or 0.0,
@@ -192,16 +169,6 @@ def observation_snapshot_dict(results, as_of: datetime) -> dict:
         "date": as_of.strftime("%Y-%m-%d"),
         "positions": positions,
     }
-
-
-def save_observation_snapshot(snap: dict, as_of: datetime, briefings_dir: Path) -> Path:
-    briefings_dir.mkdir(exist_ok=True)
-    dated = briefings_dir / f"observations_{as_of.strftime('%Y-%m-%d')}.json"
-    latest = briefings_dir / "observations_latest.json"
-    text = json.dumps(snap, indent=2)
-    atomic_write_text(dated, text)
-    atomic_write_text(latest, text)
-    return dated
 
 
 _FILE_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -241,7 +208,7 @@ def observed_changes(today: dict, prior: dict | None) -> list[dict]:
     """
     if not prior:
         return []
-    sized = _changed_observation_symbols(today, prior)
+    sized = _sized_symbols(today, prior)
     previous = _positions_by_key(prior)
     current = _positions_by_key(today)
     events = []

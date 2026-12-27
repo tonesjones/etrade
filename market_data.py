@@ -42,6 +42,11 @@ class Quote:
         """Percent above (positive) or below (negative) the 52-week high."""
         return (self.last / self.high52 - 1) * 100
 
+    @property
+    def high52_text(self) -> str:
+        day = f" on {self.high52_date.isoformat()}" if self.high52_date else ""
+        return f"${self.high52:,.2f}{day}"
+
 
 def is_stale(quote: Quote, today: date) -> bool:
     """True when the quote is too old to trigger a review today."""

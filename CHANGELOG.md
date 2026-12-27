@@ -2,6 +2,13 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-27: Unused code removed
+
+- `get_portfolio.py` no longer adds a block of JSON to the end of its dump.
+- The policy key `st_gain_flag_dollars` and the sleeves `crypto` and `payments` are gone, because nothing read them. A policy file that still has them loads.
+- The build no longer reads old `daily_briefing_prompt_*.md` files. It compares only with `briefings/weights_*.json`.
+- The build no longer writes `weights_latest.json` and `observations_latest.json`. You can delete the old copies.
+
 ## 2026-12-27: Fixes from the code audit
 
 - A packet built with `--allow-partial` starts with an INCOMPLETE DATA warning that names the accounts that failed. It no longer saves a snapshot or alert dates, so the next packet doesn't report the missing account's holdings as new.

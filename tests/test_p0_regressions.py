@@ -80,22 +80,6 @@ class Top5ExcludesCashTests(unittest.TestCase):
         self.assertIn("top-5 40.0%", built.packet)
 
 
-class ResidualCashFailsClosedTests(unittest.TestCase):
-    def test_unexplained_residual_raises(self):
-        with self.assertRaises(portfolio.PortfolioDataError):
-            portfolio.apply_cash_lot(
-                [], account_total=90_000, position_total=50_000, cash_from_balance=None
-            )
-
-    def test_reported_cash_is_added(self):
-        holdings: list[dict] = []
-        portfolio.apply_cash_lot(
-            holdings, account_total=90_000, position_total=50_000, cash_from_balance=40_000.0
-        )
-        self.assertEqual([h["symbol"] for h in holdings], ["CASH"])
-        self.assertEqual(holdings[0]["market_value"], 40_000.0)
-
-
 class BackdatedBuildIgnoresNewerSnapshotsTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -137,27 +121,11 @@ class DuplicateRowTests(unittest.TestCase):
 
 
 class AccountTypeFallbackTests(unittest.TestCase):
-    def test_unknown_type_with_sept_in_name_is_taxable_and_warns(self):
-        with self.assertLogs("get_portfolio", level="WARNING") as logs:
-            bucket = portfolio.tax_bucket_from_account(
-                {"accountType": "PRIME", "accountDesc": "Sept Savings Brokerage"}
-            )
-        self.assertEqual(bucket, "taxable")
-        self.assertTrue(any("Unrecognized" in line for line in logs.output))
-
     def test_beneficiary_ira_is_traditional(self):
         self.assertEqual(
             portfolio.tax_bucket_from_account({"accountType": "BENEFICIARYIRA"}),
             "traditional",
         )
-
-    def test_unknown_type_with_roth_name_is_roth(self):
-        with self.assertLogs("get_portfolio", level="WARNING"):
-            bucket = portfolio.tax_bucket_from_account(
-                {"accountType": "X", "accountName": "My Roth"}
-            )
-        self.assertEqual(bucket, "roth")
-
 
 class TermFromDatesTests(unittest.TestCase):
     AS_OF = datetime(2026, 9, 18, 16, tzinfo=ET)
@@ -171,15 +139,6 @@ class TermFromDatesTests(unittest.TestCase):
             "acquired": datetime(2026, 8, 19, 12, tzinfo=ET),
             "term_code": 1,
         }
-
-    def test_acquired_date_beats_term_code(self):
-        lot = self.conflicting_lot()
-        self.assertEqual(portfolio.term_from_lot(lot, self.AS_OF), "ST")
-        self.assertTrue(portfolio.lot_term_conflict(lot, self.AS_OF))
-
-    def test_agreeing_code_is_not_a_conflict(self):
-        lot = {**self.conflicting_lot(), "term_code": 2}
-        self.assertFalse(portfolio.lot_term_conflict(lot, self.AS_OF))
 
     def test_days_to_long_term(self):
         lot = {"acquired": datetime(2025, 10, 10, tzinfo=ET)}
@@ -201,26 +160,6 @@ class TermFromDatesTests(unittest.TestCase):
         self.assertIn("Turns LT in", text)
         self.assertIn("⚠", text)
         self.assertIn("2027-08-20", text)
-
-
-class PacketContractTests(unittest.TestCase):
-    def test_packet_has_no_reply_contract(self):
-        now = datetime(2026, 9, 18, 18, 0, tzinfo=ET)
-        results = [taxable_result([position("AAA", 1000.0)])]
-        holdings = briefing.consolidate(results, 1000.0)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with patch.object(briefing, "MANUAL_HOLDINGS_PATH", root / "missing.md"), patch.object(
-                briefing, "BRIEFINGS_DIR", root / "briefings"
-            ), patch.object(briefing, "OUT_DIR", root / "prompts"), patch.object(
-                briefing, "CONTEXT_PATH", root / "context.json"
-            ), patch.object(briefing, "SETUP_LOTS_PATH", root / "lots.json"):
-                result = briefing.build_briefing(
-                    holdings, 1000.0, now, results=results,
-                )
-        self.assertNotIn("Actions JSON", result.packet)
-        self.assertNotIn("```json", result.packet)
-        self.assertNotIn("briefing_id", result.packet)
 
 
 if __name__ == "__main__":

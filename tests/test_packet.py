@@ -18,7 +18,7 @@ from portfolio_policy import load_policy, set_active_policy
 ET = ZoneInfo("America/New_York")
 AS_OF = datetime(2026, 11, 5, 9, 30, tzinfo=ET)
 MARKET = ("SPY", "QQQ", "SMH")
-FORBIDDEN = ("briefing_id", "```json", "Decision history")
+FORBIDDEN = ("briefing_id", "Actions JSON", "```json", "Decision history")
 
 
 def lot(qty, gain, acquired):

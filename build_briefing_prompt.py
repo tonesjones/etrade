@@ -44,8 +44,8 @@ from briefing_snapshots import (
     load_prior_observation,
     load_prior_snapshot,
     observation_snapshot_dict,
-    save_observation_snapshot,
-    save_weights_snapshot,
+    save_snapshot,
+    snapshot_day,
     snapshot_dict,
 )
 from get_portfolio import (
@@ -59,6 +59,7 @@ from get_portfolio import (
     fetch_snps_quote,
     fmt_signed_money,
     fmt_signed_pct,
+    holding_lots,
     is_cash_symbol,
     long_term_date,
     lot_term_conflict,
@@ -493,17 +494,7 @@ def format_focus_lots(results, symbols, as_of: datetime) -> str:
         for h in result.get("holdings") or []:
             if h.get("symbol") not in wanted:
                 continue
-            lots = h.get("lots") or []
-            if not lots and h.get("date_acquired"):
-                lots = [
-                    {
-                        "qty": h.get("quantity") or 0.0,
-                        "total_cost": h.get("total_cost") or 0.0,
-                        "total_gain": h.get("total_gain"),
-                        "acquired": h["date_acquired"],
-                    }
-                ]
-            for lot in lots:
+            for lot in holding_lots(h):
                 gain = lot.get("total_gain")
                 qty = lot.get("qty") or 0.0
                 cost = lot.get("total_cost") or 0.0
@@ -671,10 +662,7 @@ def format_market(quotes: dict[str, Quote], problems, history, as_of: datetime) 
         parts = [f"${quote.last:,.2f}"]
         if quote.change_pct is not None:
             parts.append(f"{quote.change_pct:+.1f}% on the day")
-        high = f"${quote.high52:,.2f}"
-        if quote.high52_date:
-            high += f" on {quote.high52_date.isoformat()}"
-        parts.append(f"{quote.from_52w_high:+.1f}% from its 52-week high ({high})")
+        parts.append(f"{quote.from_52w_high:+.1f}% from its 52-week high ({quote.high52_text})")
         stale = f" Stale: the quote is more than {MAX_QUOTE_AGE_DAYS} days old." if is_stale(
             quote, as_of.date()
         ) else ""
@@ -816,7 +804,7 @@ def build_briefing(
     ]
     setup_lots = [lot for lot in setup_lots if lot.ticker in held]
 
-    prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
+    prior_date = snapshot_day(prior_snap)
     coverage_note = (
         f"Compared with the packet from {prior_date}." if prior_date
         else "First packet: nothing to compare with."
@@ -914,8 +902,8 @@ def save_briefing_result(
     latest = OUT_DIR / "daily_packet_latest.md"
     atomic_write_text(dated, result.packet)
     atomic_write_text(latest, result.packet)
-    save_weights_snapshot(result.weights_snapshot, as_of, BRIEFINGS_DIR)
-    save_observation_snapshot(result.observation_snapshot, as_of, BRIEFINGS_DIR)
+    save_snapshot("weights", result.weights_snapshot, as_of, BRIEFINGS_DIR)
+    save_snapshot("observations", result.observation_snapshot, as_of, BRIEFINGS_DIR)
     save_alert_state(BRIEFINGS_DIR / ALERT_STATE_NAME, result.first_seen)
     if result.band_state.states:
         save_band_state(OUT_DIR / BAND_STATE_NAME, result.band_state)

@@ -11,12 +11,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import date
 
-from price_history import FETCH_ERRORS, MAX_FAILURES_IN_A_ROW, yahoo_ticker
+from price_history import FETCH_ERRORS, MAX_FAILURES_IN_A_ROW, error_name, yahoo_ticker
 
 EMAIL_KEY = "SEC_CONTACT_EMAIL"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -206,7 +205,7 @@ def fetch_financials(
     try:
         ciks = parse_ciks(_get_json(TICKERS_URL, email))
     except (*FETCH_ERRORS, AttributeError) as exc:
-        return {}, [f"company list: {_why(exc)}"]
+        return {}, [f"company list: {error_name(exc)}"]
     found: dict[str, Financials | None] = {}
     problems: list[str] = []
     failures = 0
@@ -224,7 +223,7 @@ def fetch_financials(
                 problems.append(f"{symbol}: no figures in the SEC's data")
                 failures = 0
                 continue
-            problems.append(f"{symbol}: {_why(exc)}")
+            problems.append(f"{symbol}: {error_name(exc)}")
             failures += 1
             if failures >= MAX_FAILURES_IN_A_ROW:
                 if skipped := len(wanted) - index - 1:
@@ -238,12 +237,6 @@ def fetch_financials(
             found[symbol] = None
             problems.append(f"{symbol}: no usable annual revenue")
     return found, problems
-
-
-def _why(exc: Exception) -> str:
-    """Exception type and HTTP status only, so the contact address can't reach the packet."""
-    status = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
-    return type(exc).__name__ + status
 
 
 def _amount(value: float) -> str:
