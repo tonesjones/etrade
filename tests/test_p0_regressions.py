@@ -109,7 +109,7 @@ class BackdatedBuildIgnoresNewerSnapshotsTests(unittest.TestCase):
         self.as_of = datetime(2026, 9, 20, 16, tzinfo=ET)
 
     def test_prior_snapshot_is_strictly_older(self):
-        snap, label = snapshots.load_prior_snapshot(self.as_of, self.dir, self.dir)
+        snap, label = snapshots.load_prior_snapshot(self.as_of, self.dir)
         self.assertEqual(label, "weights_2026-09-15.json")
         self.assertEqual(snap["date"], "2026-09-15")
 
@@ -120,7 +120,7 @@ class BackdatedBuildIgnoresNewerSnapshotsTests(unittest.TestCase):
 
     def test_only_newer_files_means_no_prior(self):
         early = datetime(2026, 9, 1, 16, tzinfo=ET)
-        snap, _label = snapshots.load_prior_snapshot(early, self.dir, self.dir)
+        snap, _label = snapshots.load_prior_snapshot(early, self.dir)
         obs, _label = snapshots.load_prior_observation(early, self.dir)
         self.assertIsNone(snap)
         self.assertIsNone(obs)

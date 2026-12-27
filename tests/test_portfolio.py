@@ -243,25 +243,6 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertIn("10+ years", briefing.format_owner_profile(context))
         self.assertIn("FCF yield above 4%", briefing.format_research_records(context))
 
-    def test_snapshot_parses_cash_equivalents_header(self):
-        text = (
-            "**Consolidated holdings**\n"
-            "- AMD 15.2%  ($179,865 @ $482.25)\n"
-            "**Top-5 (E*TRADE):** 64.2% · **Cash + cash equivalents:** $69,979 (5.9%)\n"
-        )
-        snap = briefing.parse_snapshot_from_prompt(text)
-        self.assertIsNotNone(snap)
-        self.assertAlmostEqual(snap["cash_w"], 5.9)
-
-    def test_snapshot_still_parses_legacy_sgov_cash(self):
-        text = (
-            "**Consolidated holdings**\n"
-            "- AMD 15.2%  ($179,865 @ $482.25)\n"
-            "Cash (SGOV): $70,159 (6.1%)\n"
-        )
-        snap = briefing.parse_snapshot_from_prompt(text)
-        self.assertAlmostEqual(snap["cash_w"], 6.1)
-
     def test_instructions_wire_policy_values_and_packet_hides_raw_data(self):
         as_of = datetime(2026, 8, 12, 16, 0, tzinfo=ET)
         holdings = [consolidated("AMD", 100_000.0, 100.0, **AMD_ONLY)]
