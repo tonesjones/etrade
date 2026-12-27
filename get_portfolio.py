@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Daily portfolio fetcher for the briefing prompt.
-Pulls live positions from E*TRADE and prints a clean block ready to paste.
+Live portfolio fetcher for the daily packet.
+Run on its own, it prints and saves a per-account dump for diagnostics. Don't paste the dump.
 By default fetches ALL active accounts. Set ETRADE_ACCOUNT_ID_KEY to limit to one.
 
 Also importable: fetch_portfolio_block() used by build_briefing_prompt.py
@@ -525,14 +525,6 @@ def tax_bucket_from_account(acct: dict) -> str:
     return bucket
 
 
-def tax_bucket_label(bucket: str) -> str:
-    return {
-        "taxable": "taxable",
-        "traditional": "Traditional IRA (no CG tax)",
-        "roth": "Roth (no CG tax)",
-    }.get(bucket, bucket)
-
-
 def _lot_gain(lot: dict) -> float | None:
     """E*TRADE's gain, or value minus cost when it's missing. None when neither is known."""
     gain = _as_float(_first(lot, "totalGain"))
@@ -843,114 +835,6 @@ def account_tail(label: str) -> str:
     if "…" in (label or ""):
         return label[label.find("…"):].rstrip(")")
     return label or ""
-
-
-def format_lot_table(results, as_of: datetime) -> str:
-    """Per-account lot table for the briefing — taxable, IRA, and Roth."""
-    header = (
-        "| Ticker | Acct | Loc | Avg | Cost | P/L | Term | Acq |\n"
-        "|---|---|---|---:|---:|---:|---|---|"
-    )
-    loc_name = {"taxable": "taxable", "traditional": "IRA", "roth": "Roth"}
-    rows = []
-    for r in results:
-        if r.get("error"):
-            continue
-        bucket = r.get("tax_bucket") or "taxable"
-        loc = loc_name.get(bucket, bucket)
-        acct = account_tail(r.get("label") or "")
-        for h in r.get("holdings") or []:
-            if is_cash_symbol(h["symbol"]):
-                continue
-            split = lot_term_split(h, as_of)
-            cps = avg_cost_per_share(h)
-            tc = h.get("total_cost")
-            tg = h.get("total_gain")
-            tgp = gain_pct(h)
-            pl = "—"
-            if tg is not None:
-                pl = fmt_signed_money(tg)
-                if tgp is not None:
-                    pl = f"{pl} ({fmt_signed_pct(tgp)})"
-            if bucket == "taxable":
-                term = split["term"]
-                if term == "mixed":
-                    term = f"mixed LT ${split['lt_mv']:,.0f} / ST ${split['st_mv']:,.0f}"
-            else:
-                term = "no CG"
-            acq = fmt_acq_range(split["earliest"], split["latest"]) or "—"
-            rows.append(
-                f"| {h['symbol']} | {acct} | {loc} | "
-                f"{f'${cps:,.2f}' if cps else '—'} | "
-                f"{f'${tc:,.0f}' if tc else '—'} | "
-                f"{pl} | {term} | {acq} |"
-            )
-    if not rows:
-        return "_No equity lots with reportable cost basis._"
-    return header + "\n" + "\n".join(rows)
-
-
-def format_taxable_cost_table(results, as_of: datetime) -> str:
-    """Lot table restricted to taxable accounts (tests / diagnostics)."""
-    taxable = [
-        r for r in results
-        if not r.get("error") and (r.get("tax_bucket") or "taxable") == "taxable"
-    ]
-    return format_lot_table(taxable, as_of)
-
-
-def collect_tax_flags(results, as_of: datetime) -> list[str]:
-    """Pre-computed P/L and ST/LT flags for the briefing Health Check."""
-    st_gains = []
-    losses = []
-    lt_gains = []
-    missing = []
-
-    for r in results:
-        if r.get("error"):
-            continue
-        bucket = r.get("tax_bucket") or "taxable"
-        for h in r.get("holdings") or []:
-            if is_cash_symbol(h["symbol"]):
-                continue
-            split = lot_term_split(h, as_of)
-            tg = h.get("total_gain")
-            name = h["symbol"]
-            if bucket != "taxable":
-                continue
-            if h.get("total_cost") in (None, 0) and not h.get("price_paid"):
-                missing.append(name)
-                continue
-            st_flag = active_policy().st_gain_flag_dollars
-            lt_flag = active_policy().lt_gain_flag_dollars
-            if split["st_gain"] > st_flag or (
-                split["term"] == "ST" and tg is not None and tg > st_flag
-            ):
-                st_gains.append(
-                    f"{name} {fmt_signed_money(split['st_gain'] or (tg or 0))} ST"
-                )
-            if tg is not None and tg < active_policy().harvest_loss_dollars:
-                losses.append(f"{name} {fmt_signed_money(tg)}")
-            if split["lt_gain"] > lt_flag or (
-                split["term"] == "LT" and tg is not None and tg > lt_flag
-            ):
-                lt_gains.append(
-                    f"{name} {fmt_signed_money(split['lt_gain'] or (tg or 0))} LT"
-                )
-
-    flags = []
-    if st_gains:
-        flags.append("- Taxable ST gains: " + "; ".join(st_gains))
-    if lt_gains:
-        flags.append("- Taxable LT gains: " + "; ".join(lt_gains))
-    if losses:
-        flags.append("- Taxable losses: " + "; ".join(losses))
-    if missing:
-        flags.append(
-            "- Cost basis missing (do not invent): "
-            + ", ".join(sorted(set(missing)))
-        )
-    return flags
 
 
 def _credentials():

@@ -100,7 +100,7 @@ Alert kinds:
 
 Positions and names under `analyze_market_value_floor` don't raise `big_move` or `position_change` alerts.
 
-`briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests and offline renders don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. In the last 3 days before their deadline, `loss_lt_soon`, `gain_lt_soon`, and `year_end_harvest` alerts are `NEW` in every packet. A key that no longer applies is dropped.
+`briefings/alert_state.json` records when each alert was first seen. A build reads the file. Only a live build writes it, so tests don't. An alert whose first-seen date is today stays `NEW` on a same-day rebuild. In the last 3 days before their deadline, `loss_lt_soon`, `gain_lt_soon`, and `year_end_harvest` alerts are `NEW` in every packet. A key that no longer applies is dropped.
 
 ## Authorize again after token expiry
 
@@ -138,7 +138,7 @@ After you pull, read [CHANGELOG.md](CHANGELOG.md) for what changed. Then run `.\
 | `daily.cmd --instructions` | Runs `build_briefing_prompt.py --instructions`. Writes `prompts/channel_instructions.md` and copies it. |
 | `daily.cmd` | Saves refreshed tokens to `.env` when needed, then runs `build_briefing_prompt.py` and copies the packet. |
 | `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. Also writes `prompts/channel_instructions.md`. |
-| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json` (alert and buy-zone first-seen dates), and `prompts/band_bx_state.json` (Band + BX colors, statuses, and sector names). |
+| `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), `briefings/portfolio_<date>.txt` and `portfolio_latest.txt` (the per-account dump), `briefings/alert_state.json` (alert and buy-zone first-seen dates), and `prompts/band_bx_state.json` (Band + BX colors, statuses, and sector names). |
 | `get_portfolio.py` | Full per-account dump with cost, P/L, and ST or LT status, to the clipboard and `briefings/portfolio_YYYY-MM-DD.txt`. For diagnostics. Don't paste it into the model. |
 
 The packet compares against the most recent earlier calendar day, not an earlier run on the same day. It needs a previous `briefings/weights_*.json`, or a dated `daily_briefing_prompt_*.md` from an older version. Without either, the header says "First packet".
@@ -162,7 +162,7 @@ The alert math and the limits in the instructions read `portfolio_policy.json`. 
 | `drawdown_steps_pct` | Drawdown steps from the tracked peak. Default `[10, 20, 30]`. |
 | `buy_zone` | The buy-zone rule for the watchlist. Its one key, `min_drop_from_high_pct`, defaults to 25. See [Watch for buy zones](#watch-for-buy-zones). |
 | `risk_off_glide_pct` | Direct-sleeve weight the instructions tell the model to work toward in Risk-Off. |
-| `st_gain_flag_dollars`, `lt_gain_flag_dollars` | Taxable short-term and long-term gain flags. `lt_gain_flag_dollars` also sets the `gain_lt_soon` size. |
+| `lt_gain_flag_dollars` | Smallest taxable gain that raises `gain_lt_soon`. |
 | `trim_rules.tax_rates` | The estimated short-term and long-term tax rates. The rates are estimates, not verified tax figures. |
 | `cash_symbols` | Cash equivalents for classification and weights. Names containing `GOVERNMENT` also count. |
 | `sleeves` | Sleeve membership. The direct AI and semiconductor sleeve is a subset of the broad AI-cycle sleeve. |
@@ -311,7 +311,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 - Git ignores `.env`, `.env.*` (except `.env.example`), `briefings/`, `prompts/`, `portfolio_context.json`, and `setup_lots.json`. Before your first push, run `git check-ignore -v .env`. It must print a match.
 - Never run `git add -f` on an ignored file. Commit only `.env.example`, with placeholders.
 - Never hard-code API keys.
-- Keep the GitHub repository private.
+- The GitHub repository is public. Never put real values, weights, or dollar amounts in a tracked file, a commit message, or a pull request.
 - Share the packet and instructions only with a model service you trust to receive your portfolio data. Keep generated files out of public gists and other unintended destinations.
 - `etrade_auth.py` saves tokens to `.env` without printing them. Pass `--no-write-env` with `--print-tokens` only when you need to handle tokens by hand.
 - Each live build sends the ticker symbols you hold and watch to Yahoo Finance, for price history. It sends no quantities, values, or account data.

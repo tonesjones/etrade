@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import build_briefing_prompt as briefing
 import get_portfolio as portfolio
-from portfolio_policy import POLICY
+from portfolio_policy import active_policy
 
 ET = ZoneInfo("America/New_York")
 AS_OF = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
@@ -57,8 +57,8 @@ class ConsolidateTests(unittest.TestCase):
 
 class SleeveTests(unittest.TestCase):
     def test_direct_sleeve_is_counted_inside_broad_sleeve(self):
-        direct = POLICY.sleeves["direct_ai_semi"]
-        broad = POLICY.sleeves["broad_ai_cycle"]
+        direct = active_policy().sleeves["direct_ai_semi"]
+        broad = active_policy().sleeves["broad_ai_cycle"]
         self.assertTrue(set(direct) <= set(broad), "policy: direct must be a subset of broad")
         extra = next(s for s in broad if s not in direct)
         holdings = [

@@ -28,10 +28,6 @@ class PortfolioSignal:
     peak: float
     peak_date: str
     drawdown_pct: float
-    change_5: float | None
-    change_20: float | None
-    snapshots: int
-    first_date: str
 
 
 @dataclass(frozen=True)
@@ -62,12 +58,6 @@ def load_snapshot_history(briefings_dir: Path, today_snap: dict) -> list[dict]:
         if isinstance(snap, dict):
             found.append((match.group(1), snap))
     return [snap for _date, snap in sorted(found, key=lambda item: item[0])] + [today_snap]
-
-
-def _change(series: list[float], steps: int) -> float | None:
-    if len(series) <= steps or not series[-1 - steps]:
-        return None
-    return (series[-1] / series[-1 - steps] - 1) * 100
 
 
 def looks_like_split(before: dict, after: dict) -> bool:
@@ -110,10 +100,6 @@ def portfolio_signal(history: list[dict]) -> PortfolioSignal | None:
         peak=peak,
         peak_date=peak_date,
         drawdown_pct=(totals[-1] / peak - 1) * 100,
-        change_5=_change(totals, 5),
-        change_20=_change(totals, 20),
-        snapshots=len(series),
-        first_date=series[0][0],
     )
 
 
