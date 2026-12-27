@@ -9,6 +9,7 @@ company number. A failure becomes a problem line and never stops the build.
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -92,28 +93,45 @@ def _periods(tag: dict, currency: str, days: tuple[int, int]) -> dict[Period, fl
 
 
 def _current(facts: dict, names, currency: str, days: tuple[int, int]) -> dict[Period, float]:
-    """The first listed tag that reaches the newest period.
+    """The first listed tag that reaches the newest period, with its gaps filled where safe.
 
-    Tags aren't spliced together: two tags can measure revenue differently, and the seam
-    would look like growth or a decline.
+    Companies change tags, which leaves gaps. Two tags can also measure revenue differently,
+    and a seam between them would look like growth or a decline. So another tag fills a gap
+    only when the two agree on every period they share, and share at least one.
     """
     options = [_periods(facts[name], currency, days) for name in names if name in facts]
-    return max(
-        (option for option in options if option),
-        key=lambda option: max(end for _start, end in option),
-        default={},
-    )
+    options = [option for option in options if option]
+    if not options:
+        return {}
+    chosen = max(options, key=lambda option: max(end for _start, end in option))
+    filled = dict(chosen)
+    for option in options:
+        shared = chosen.keys() & option.keys()
+        if shared and all(math.isclose(chosen[p], option[p], rel_tol=0.001) for p in shared):
+            filled = option | filled
+    return filled
 
 
 def _currency(facts: dict) -> str | None:
-    """The currency with the most annual revenue figures. Some filers add a USD translation."""
-    counts: dict[str, int] = {}
+    """The currency of the newest annual revenue, and of the most years when several tie.
+
+    A filer can change its currency, or add a USD translation of its latest year.
+    """
+    ranks: dict[str, tuple[date, int]] = {}
     for name in REVENUE:
         for unit in facts.get(name, {}).get("units", {}):
-            size = len(_periods(facts[name], unit, YEAR_DAYS))
-            counts[unit] = max(counts.get(unit, 0), size)
-    best = max(counts, key=counts.get, default=None)
-    return best if best and counts[best] else None
+            if periods := _periods(facts[name], unit, YEAR_DAYS):
+                rank = max(end for _start, end in periods), len(periods)
+                ranks[unit] = max(ranks.get(unit, rank), rank)
+    return max(ranks, key=ranks.get, default=None)
+
+
+def _unbroken(years: list[Results]) -> list[Results]:
+    """The latest years with no gap between them, so an arrow always means one year."""
+    start = len(years) - 1
+    while start > 0 and (years[start].end - years[start - 1].end).days <= YEAR_DAYS[1]:
+        start -= 1
+    return years[start:]
 
 
 def _results(facts: dict, currency: str, days: tuple[int, int]) -> list[Results]:
@@ -157,7 +175,7 @@ def parse_facts(payload: dict, today: date) -> Financials:
         (q for q in quarters
          if YEAR_DAYS[0] <= (quarter.end - q.end).days <= YEAR_DAYS[1]), None
     )
-    return Financials(currency, tuple(years[-YEARS_SHOWN:]), quarter, year_ago)
+    return Financials(currency, tuple(_unbroken(years)[-YEARS_SHOWN:]), quarter, year_ago)
 
 
 def fetch_financials(symbols, today: date) -> tuple[dict[str, Financials], list[str]]:
@@ -231,7 +249,7 @@ def format_financials(financials: Financials) -> list[str]:
     lines = [f"  - Fiscal years ended {span} ({financials.currency}): {'; '.join(parts)}."]
     quarter, year_ago = financials.quarter, financials.year_ago
     if quarter and year_ago:
-        change = (quarter.revenue / year_ago.revenue - 1) * 100
+        change = round((quarter.revenue / year_ago.revenue - 1) * 100) + 0.0  # no "-0%"
         line = (
             f"  - Quarter ended {quarter.end.isoformat()}: revenue {_amount(quarter.revenue)}, "
             f"{change:+.0f}% on the year-ago quarter"

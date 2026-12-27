@@ -223,7 +223,7 @@ Each name gets up to two more lines:
 - **Fiscal years:** revenue and gross, operating, and net margin for up to five years, oldest first. A dash means the filing doesn't report the figure.
 - **Quarter:** the latest quarter's revenue change on the year-ago quarter, and the operating margin for both. The line appears only when the quarter is newer than the last fiscal year. Most foreign companies don't file quarterly figures in this data, so they have no such line.
 
-Amounts are in the currency the company reports in most. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
+The SEC's data can trail a company's latest report by a quarter or more, and some foreign companies, such as TSM, may have no recent annual revenue in it. Amounts are in the currency the company reports in. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
 
 ## Read the Band + BX check
 

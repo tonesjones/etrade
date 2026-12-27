@@ -58,13 +58,30 @@ class ParseTests(unittest.TestCase):
             fact("2025-12-31", 9e9, filed="2026-08-01"), fact("2025-12-31", 10e9))), TODAY)
         self.assertEqual([y.revenue for y in data.years], [9e9])
 
-    def test_the_tag_with_the_newest_year_wins_and_tags_are_not_spliced(self):
+    def test_the_newest_tag_wins_and_disagreeing_tags_are_not_spliced(self):
         data = sec.parse_facts(payload(**{
             "Revenues": tag(*years(5, 6, last=2020)), CONTRACT: tag(*years(3, 4))}), TODAY)
         self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
         both = sec.parse_facts(payload(**{
             "Revenues": tag(*years(5)), CONTRACT: tag(*years(3, 4))}), TODAY)
         self.assertEqual([y.revenue / 1e9 for y in both.years], [5])  # the total comes first
+
+    def test_an_agreeing_tag_fills_a_gap(self):
+        all_years = years(1, 2, 3, 4, 5)
+        data = sec.parse_facts(payload(**{
+            "Revenues": tag(all_years[0], *all_years[2:]), CONTRACT: tag(*all_years[1:4])}), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [1, 2, 3, 4, 5])
+
+    def test_years_before_an_unfilled_gap_are_left_out(self):
+        all_years = years(1, 2, 3, 4, 5)
+        data = sec.parse_facts(payload(Revenues=tag(all_years[0], *all_years[2:])), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4, 5])
+
+    def test_a_filer_that_changed_currency_uses_the_new_one(self):
+        revenue = tag(*years(5, 6, 7, last=2023), unit="RUB")
+        revenue["units"]["USD"] = years(1, 2)
+        data = sec.parse_facts(payload(Revenues=revenue), TODAY)
+        self.assertEqual((data.currency, len(data.years)), ("USD", 2))
 
     def test_an_ifrs_filer_keeps_its_main_currency(self):
         revenue = tag(*years(100, 200), unit="TWD")
