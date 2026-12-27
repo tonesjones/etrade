@@ -40,12 +40,10 @@ from band_bx import (
     save_band_state,
 )
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
-from briefing_snapshots import (  # noqa: F401 - re-exported for callers and tests
+from briefing_snapshots import (
     load_prior_observation,
     load_prior_snapshot,
     observation_snapshot_dict,
-    observed_changes,
-    parse_snapshot_from_prompt,
     save_observation_snapshot,
     save_weights_snapshot,
     snapshot_dict,
@@ -827,7 +825,7 @@ def build_briefing(
         },
         as_of,
     )
-    prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
+    prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR)
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
     if failed:

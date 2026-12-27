@@ -274,97 +274,10 @@ def observed_changes(today: dict, prior: dict | None) -> list[dict]:
     return events
 
 
-_HOLDING_LINE_RE = re.compile(
-    r"^- ([A-Z][A-Z0-9.]*)(?: \([^)]+\))? ([\d.]+)%\s+"
-    r"\(\$?([0-9,.]+(?:M)?) @ \$([\d.]+)"
-)
-
-
-def _parse_money_token(s: str) -> float:
-    s = s.replace(",", "")
-    if s.endswith("M"):
-        return float(s[:-1]) * 1_000_000
-    return float(s)
-
-
-def parse_snapshot_from_prompt(text: str) -> dict | None:
-    holdings = []
-    in_holdings = False
-    for line in text.splitlines():
-        if line.startswith("**Consolidated holdings"):
-            in_holdings = True
-            continue
-        if in_holdings:
-            if line.startswith("**") or line.startswith("# "):
-                break
-            m = _HOLDING_LINE_RE.match(line)
-            if m:
-                holdings.append(
-                    {
-                        "symbol": m.group(1),
-                        "weight": float(m.group(2)),
-                        "market_value": _parse_money_token(m.group(3)),
-                        "price": float(m.group(4)),
-                    }
-                )
-    if not holdings:
-        return None
-
-    def _pct(patterns) -> float | None:
-        for pat in patterns:
-            m = re.search(pat, text)
-            if m:
-                return float(m.group(1))
-        return None
-
-    cluster_w = _pct(
-        [
-            r"Direct AI/semi[^\n]*?\*\*([\d.]+)%\*\*",
-            r"pure AI/semi cluster[^\n]*?([\d.]+)%",
-        ]
-    )
-    broad_w = _pct([r"Broad AI-cycle liquid[^\n]*?\*\*([\d.]+)%\*\*"])
-    cash_w = _pct(
-        [
-            r"Cash \+ cash equivalents:[^\n]*?\(([\d.]+)%\)",
-            r"Cash \+ cash equivalents[^\n]*?\(([\d.]+)%\)",
-            r"Cash \(SGOV\):[^\n]*?\(([\d.]+)%\)",
-            r"Cash \(SGOV\)[^\n]*?~([\d.]+)%",
-        ]
-    )
-    top5_w = _pct([r"Top-5[^\n]*?([\d.]+)%"])
-    return {
-        "as_of": "prior briefing",
-        "date": "",
-        "cluster_w": cluster_w,
-        "broad_w": broad_w,
-        "cash_w": cash_w,
-        "top5_w": top5_w,
-        "holdings": holdings,
-        "breaches": [
-            h["symbol"]
-            for h in holdings
-            if h["weight"] > active_policy().single_name_cap_pct and not is_cash_symbol(h["symbol"])
-        ],
-    }
-
-
-def load_prior_snapshot(
-    as_of: datetime, briefings_dir: Path, prompts_dir: Path
-) -> tuple[dict | None, str]:
+def load_prior_snapshot(as_of: datetime, briefings_dir: Path) -> tuple[dict | None, str]:
     for path in _earlier_dated(briefings_dir.glob("weights_20*.json"), as_of):
         try:
             return json.loads(path.read_text(encoding="utf-8")), path.name
         except (OSError, json.JSONDecodeError):
             continue
-
-    for path in _earlier_dated(prompts_dir.glob("daily_briefing_prompt_20*.md"), as_of):
-        try:
-            parsed = parse_snapshot_from_prompt(path.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-        if parsed:
-            parsed["date"] = path.stem.replace("daily_briefing_prompt_", "")
-            parsed["as_of"] = parsed["date"]
-            return parsed, path.name
     return None, ""

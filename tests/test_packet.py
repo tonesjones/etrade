@@ -238,22 +238,6 @@ class PacketBuildTests(PacketTestCase):
         self.assertTrue((prompts / "daily_packet_2026-11-05.md").exists())
         self.assertTrue((prompts / "daily_packet_latest.md").exists())
 
-    def test_prior_snapshot_loader_still_finds_old_prompts_and_weights(self):
-        briefings, prompts = self.root / "briefings", self.root / "prompts"
-        briefings.mkdir()
-        prompts.mkdir()
-        (briefings / "weights_2026-11-03.json").write_text(json.dumps({"date": "2026-11-03"}))
-        snap, label = briefing.load_prior_snapshot(AS_OF, briefings, prompts)
-        self.assertEqual((snap["date"], label), ("2026-11-03", "weights_2026-11-03.json"))
-        (briefings / "weights_2026-11-03.json").unlink()
-        old = ("**Consolidated holdings**\n- AMD 15.2%  ($179,865 @ $482.25)\n"
-               "**Top-5 (E*TRADE):** 64.2% · **Cash + cash equivalents:** $69,979 (5.9%)\n")
-        (prompts / "daily_briefing_prompt_2026-11-02.md").write_text(old, encoding="utf-8")
-        snap, label = briefing.load_prior_snapshot(AS_OF, briefings, prompts)
-        self.assertEqual(
-            (snap["date"], label), ("2026-11-02", "daily_briefing_prompt_2026-11-02.md"))
-
-
 class EarningsTests(PacketTestCase):
     TODAY = AS_OF.date()
 
