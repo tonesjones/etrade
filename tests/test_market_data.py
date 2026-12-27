@@ -69,13 +69,21 @@ class ParseTests(unittest.TestCase):
 
     def test_next_earnings_date(self):
         cases = {"11/12/2026": date(2026, 11, 12), EPOCH_NOW: date(2026, 10, 26),
-                 "": None, None: None, 0: None, "soon": None}
+                 1_794_441_600: date(2026, 11, 12),  # midnight UTC
+                 1_794_441_600_000: date(2026, 11, 12),
+                 "": None, None: None, 0: None, "soon": None, "inf": None, 1e15: None}
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
                 one = item("AAA")
                 one["All"]["nextEarningDate"] = raw
                 quotes, _ = md.fetch_quotes(["AAA"], api_returning(response(one)))
                 self.assertEqual(quotes["AAA"].next_earnings, expected)
+
+    def test_an_impossible_high_date_does_not_stop_the_build(self):
+        one = item("AAA")
+        one["All"]["week52HiDate"] = 1e15
+        quotes, problems = md.fetch_quotes(["AAA"], api_returning(response(one)))
+        self.assertEqual((quotes["AAA"].high52_date, problems), (None, []))
 
     def test_bad_symbol_message_becomes_a_problem(self):
         api = api_returning(response(item("AAA"), messages=["Invalid symbol ZZZZ"]))

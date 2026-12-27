@@ -83,6 +83,35 @@ class ParseTests(unittest.TestCase):
         data = sec.parse_facts(payload(Revenues=revenue), TODAY)
         self.assertEqual((data.currency, len(data.years)), ("USD", 2))
 
+    def test_a_trailing_twelve_months_is_not_a_fiscal_year(self):
+        quarters = [fact("2025-09-30", 2e9, 91), fact("2026-09-30", 3e9, 91)]
+        trailing = fact("2026-09-30", 11e9) | {"form": "10-Q"}
+        data = sec.parse_facts(
+            payload(Revenues=tag(*years(8, 10), *quarters, trailing)), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [8, 10])
+        self.assertEqual(data.quarter.end, date(2026, 9, 30))
+
+    def test_a_zero_never_hides_revenue_in_another_tag_or_currency(self):
+        zero = fact("2025-12-31", 0)
+        data = sec.parse_facts(payload(**{
+            "Revenues": tag(*years(3, last=2024), zero), CONTRACT: tag(*years(3, 4))}), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
+        revenue = tag(*years(3, 4, last=2025), unit="EUR")
+        revenue["units"]["USD"] = [fact("2026-06-30", 0)]
+        self.assertEqual(sec.parse_facts(payload(Revenues=revenue), TODAY).currency, "EUR")
+
+    def test_a_third_tag_must_agree_with_the_filled_series(self):
+        data = sec.parse_facts(payload(**{
+            "Revenues": tag(*years(5)), CONTRACT: tag(*years(4, 5)),
+            "Revenue": tag(*years(1, 9, 5))}), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [4, 5])
+
+    def test_empty_dates_in_one_fact_are_tolerated(self):
+        broken = [fact("2024-12-31", 1e9) | {"start": None},
+                  fact("2025-12-31", 5e9) | {"filed": None}]
+        data = sec.parse_facts(payload(Revenues=tag(*broken, *years(4, 5))), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [4, 5])
+
     def test_an_ifrs_filer_keeps_its_main_currency(self):
         revenue = tag(*years(100, 200), unit="TWD")
         revenue["units"]["USD"] = years(6)

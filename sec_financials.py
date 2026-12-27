@@ -26,6 +26,8 @@ TIMEOUT_SECONDS = 20  # one company's facts can run to several megabytes
 YEAR_DAYS = (350, 380)  # covers 52- and 53-week fiscal years
 QUARTER_DAYS = (80, 100)
 YEARS_SHOWN = 5
+# These can carry a trailing 12 months, which isn't a fiscal year.
+INTERIM_FORMS = ("10-Q", "6-K", "8-K")
 # A foreign company files its annual report up to four months after its year ends.
 MAX_YEAR_AGE_DAYS = 500
 
@@ -81,33 +83,46 @@ def _periods(tag: dict, currency: str, days: tuple[int, int]) -> dict[Period, fl
     """Values by period length. The latest filing wins, so a restated figure replaces the old."""
     found: dict[Period, tuple[str, float]] = {}
     for fact in tag.get("units", {}).get(currency, []):
-        if "start" not in fact or fact.get("val") is None:
+        if not fact.get("start") or fact.get("val") is None:
+            continue
+        if days == YEAR_DAYS and (fact.get("form") or "").startswith(INTERIM_FORMS):
             continue
         period = date.fromisoformat(fact["start"]), date.fromisoformat(fact["end"])
         if not days[0] <= (period[1] - period[0]).days <= days[1]:
             continue
-        filed = fact.get("filed", "")
+        filed = fact.get("filed") or ""
         if period not in found or filed >= found[period][0]:
             found[period] = filed, float(fact["val"])
     return {period: value for period, (_filed, value) in found.items()}
 
 
-def _current(facts: dict, names, currency: str, days: tuple[int, int]) -> dict[Period, float]:
+def _revenue_options(
+    facts: dict, currency: str, days: tuple[int, int]
+) -> list[dict[Period, float]]:
+    """Positive revenue by period, for each tag that has any."""
+    options = []
+    for name in REVENUE:
+        periods = _periods(facts.get(name, {}), currency, days)
+        if positive := {period: value for period, value in periods.items() if value > 0}:
+            options.append(positive)
+    return options
+
+
+def _revenue(facts: dict, currency: str, days: tuple[int, int]) -> dict[Period, float]:
     """The first listed tag that reaches the newest period, with its gaps filled where safe.
 
     Companies change tags, which leaves gaps. Two tags can also measure revenue differently,
     and a seam between them would look like growth or a decline. So another tag fills a gap
     only when the two agree on every period they share, and share at least one.
     """
-    options = [_periods(facts[name], currency, days) for name in names if name in facts]
-    options = [option for option in options if option]
+    options = _revenue_options(facts, currency, days)
     if not options:
         return {}
     chosen = max(options, key=lambda option: max(end for _start, end in option))
     filled = dict(chosen)
     for option in options:
-        shared = chosen.keys() & option.keys()
-        if shared and all(math.isclose(chosen[p], option[p], rel_tol=0.001) for p in shared):
+        shared = filled.keys() & option.keys()
+        if shared and all(math.isclose(filled[p], option[p], rel_tol=0.001) for p in shared):
             filled = option | filled
     return filled
 
@@ -118,24 +133,26 @@ def _currency(facts: dict) -> str | None:
     A filer can change its currency, or add a USD translation of its latest year.
     """
     ranks: dict[str, tuple[date, int]] = {}
-    for name in REVENUE:
-        for unit in facts.get(name, {}).get("units", {}):
-            if periods := _periods(facts[name], unit, YEAR_DAYS):
-                rank = max(end for _start, end in periods), len(periods)
-                ranks[unit] = max(ranks.get(unit, rank), rank)
+    for unit in {unit: None for name in REVENUE for unit in facts.get(name, {}).get("units", {})}:
+        options = _revenue_options(facts, unit, YEAR_DAYS)
+        ends = {end for option in options for _start, end in option}
+        if ends:
+            ranks[unit] = max(ends), len(ends)
     return max(ranks, key=ranks.get, default=None)
 
 
 def _unbroken(years: list[Results]) -> list[Results]:
     """The latest years with no gap between them, so an arrow always means one year."""
     start = len(years) - 1
-    while start > 0 and (years[start].end - years[start - 1].end).days <= YEAR_DAYS[1]:
+    while start > 0 and (
+        YEAR_DAYS[0] <= (years[start].end - years[start - 1].end).days <= YEAR_DAYS[1]
+    ):
         start -= 1
     return years[start:]
 
 
 def _results(facts: dict, currency: str, days: tuple[int, int]) -> list[Results]:
-    revenue = _current(facts, REVENUE, currency, days)
+    revenue = _revenue(facts, currency, days)
 
     def margin(names, period: Period) -> float | None:
         for name in names:
@@ -149,7 +166,7 @@ def _results(facts: dict, currency: str, days: tuple[int, int]) -> list[Results]
             period[1], revenue[period],
             margin(GROSS, period), margin(OPERATING, period), margin(NET, period),
         )
-        for period in sorted(revenue) if revenue[period] > 0
+        for period in sorted(revenue)
     }
     return [by_end[end] for end in sorted(by_end)]
 
@@ -231,7 +248,7 @@ def _amount(value: float) -> str:
 
 
 def _percent(value: float | None) -> str:
-    return "—" if value is None else f"{value:.0f}%"
+    return "—" if value is None else f"{round(value) + 0.0:.0f}%"  # no "-0%"
 
 
 def format_financials(financials: Financials) -> list[str]:

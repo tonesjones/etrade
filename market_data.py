@@ -62,16 +62,28 @@ def _positive(value) -> float | None:
 
 
 def _day(value) -> date | None:
-    parsed = parse_etrade_date(value)
+    try:
+        parsed = parse_etrade_date(value)
+    except (OverflowError, OSError, ValueError):  # a number too large to be a date
+        return None
     return parsed.date() if parsed else None
 
 
 def _earnings_day(value) -> date | None:
-    """E*TRADE documents mm/dd/yyyy. Its other dates are epoch numbers, so accept both."""
+    """E*TRADE documents mm/dd/yyyy. Its other dates are epoch numbers, so accept both.
+
+    An epoch at midnight UTC stands for that UTC day, which is still the day before in ET.
+    """
     try:
         return datetime.strptime(str(value).strip(), "%m/%d/%Y").date()
     except ValueError:
-        return _day(value)
+        pass
+    number = _positive(value)
+    if number and number > 1e11:  # milliseconds
+        number /= 1000
+    if number and number % 86_400 == 0:
+        value = number + 43_200  # noon UTC is the same day in ET
+    return _day(value)
 
 
 def _parse_item(item: dict) -> Quote | None:
