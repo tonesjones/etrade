@@ -91,13 +91,11 @@ class ConsolidateOptionTests(unittest.TestCase):
             "label": "Brokerage (…1111)", "tax_bucket": "taxable",
             "holdings": holdings, "total_value": total,
         }]
-        consolidated, _accounts = briefing.consolidate(results, total)
+        consolidated = briefing.consolidate(results, total)
         by_symbol = {h["symbol"]: h for h in consolidated}
         self.assertEqual(set(by_symbol), {"NVDA", "NVDA 2026-12-18 200C"})
         self.assertEqual(by_symbol["NVDA"]["market_value"], 18000)
-        self.assertEqual(by_symbol["NVDA"]["quantity"], 100)
         self.assertEqual(by_symbol["NVDA 2026-12-18 200C"]["market_value"], -4000)
-        self.assertEqual(by_symbol["NVDA 2026-12-18 200C"]["quantity"], -5)
 
 
 if __name__ == "__main__":

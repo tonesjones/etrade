@@ -19,16 +19,14 @@ class TrimRules:
     long_term_tax_rate: float
 
 
-def _positive(raw: dict, key: str, kind=float, upper: float | None = None):
+def _positive(raw: dict, key: str, upper: float | None = None) -> float:
     value = raw.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"trim_rules.{key} must be a number")
-    if kind is int and value != int(value):
-        raise ValueError(f"trim_rules.{key} must be a whole number")
     if value <= 0 or (upper is not None and value > upper):
         limit = f" and at most {upper:g}" if upper is not None else ""
         raise ValueError(f"trim_rules.{key} must be above 0{limit}")
-    return kind(value)
+    return float(value)
 
 
 def load_trim_rules(raw: dict | None) -> TrimRules | None:

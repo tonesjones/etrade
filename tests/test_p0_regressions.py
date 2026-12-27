@@ -63,7 +63,7 @@ class Top5ExcludesCashTests(unittest.TestCase):
     def test_packet_reports_noncash_top5(self):
         holdings = [position(s, v) for s, v in self.VALUES.items()]
         results = [taxable_result(holdings)]
-        consolidated, accounts = briefing.consolidate(results, 100_000.0)
+        consolidated = briefing.consolidate(results, 100_000.0)
         as_of = datetime(2026, 9, 18, 16, tzinfo=ET)
         with tempfile.TemporaryDirectory() as directory, patch.object(
             briefing, "BRIEFINGS_DIR", Path(directory)
@@ -75,7 +75,7 @@ class Top5ExcludesCashTests(unittest.TestCase):
             briefing, "load_manual_holdings", return_value=None
         ):
             built = briefing.build_briefing(
-                consolidated, accounts, 100_000.0, as_of, "block", results
+                consolidated, 100_000.0, as_of, results
             )
         self.assertIn("top-5 40.0%", built.packet)
 
@@ -109,19 +109,17 @@ class BackdatedBuildIgnoresNewerSnapshotsTests(unittest.TestCase):
         self.as_of = datetime(2026, 9, 20, 16, tzinfo=ET)
 
     def test_prior_snapshot_is_strictly_older(self):
-        snap, label = snapshots.load_prior_snapshot(self.as_of, self.dir)
-        self.assertEqual(label, "weights_2026-09-15.json")
+        snap = snapshots.load_prior_snapshot(self.as_of, self.dir)
         self.assertEqual(snap["date"], "2026-09-15")
 
     def test_prior_observation_is_strictly_older(self):
-        obs, label = snapshots.load_prior_observation(self.as_of, self.dir)
-        self.assertEqual(label, "observations_2026-09-15.json")
+        obs = snapshots.load_prior_observation(self.as_of, self.dir)
         self.assertEqual(obs["date"], "2026-09-15")
 
     def test_only_newer_files_means_no_prior(self):
         early = datetime(2026, 9, 1, 16, tzinfo=ET)
-        snap, _label = snapshots.load_prior_snapshot(early, self.dir)
-        obs, _label = snapshots.load_prior_observation(early, self.dir)
+        snap = snapshots.load_prior_snapshot(early, self.dir)
+        obs = snapshots.load_prior_observation(early, self.dir)
         self.assertIsNone(snap)
         self.assertIsNone(obs)
 
@@ -209,7 +207,7 @@ class PacketContractTests(unittest.TestCase):
     def test_packet_has_no_reply_contract(self):
         now = datetime(2026, 9, 18, 18, 0, tzinfo=ET)
         results = [taxable_result([position("AAA", 1000.0)])]
-        holdings, accounts = briefing.consolidate(results, 1000.0)
+        holdings = briefing.consolidate(results, 1000.0)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch.object(briefing, "MANUAL_HOLDINGS_PATH", root / "missing.md"), patch.object(
@@ -218,7 +216,7 @@ class PacketContractTests(unittest.TestCase):
                 briefing, "CONTEXT_PATH", root / "context.json"
             ), patch.object(briefing, "SETUP_LOTS_PATH", root / "lots.json"):
                 result = briefing.build_briefing(
-                    holdings, accounts, 1000.0, now, "portfolio", results=results,
+                    holdings, 1000.0, now, results=results,
                 )
         self.assertNotIn("Actions JSON", result.packet)
         self.assertNotIn("```json", result.packet)

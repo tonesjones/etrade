@@ -628,7 +628,7 @@ class PacketTests(PacketTestCase):
             json.dumps({"watchlist": ["WLA"]}), encoding="utf-8")
         results = synthetic_results()
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         series = ph.History(bars(QUIET * 7 + [110.0], AS_OF.date() - timedelta(days=295)))
         (self.root / "setup_lots.json").write_text(json.dumps([
             {"ticker": ticker, "account": "1111", "buy_date": "2026-11-02", "shares": 5,
@@ -642,7 +642,7 @@ class PacketTests(PacketTestCase):
             patch.object(briefing, "save_portfolio_block"),
         ):
             result = briefing.build_briefing(
-                holdings, accounts, total, AS_OF, "block", results, live_build=True)
+                holdings, total, AS_OF, results, live_build=True)
             self.assertFalse((self.root / "prompts").exists())  # a build never writes
             briefing.save_briefing_result(result, "block", AS_OF)
         asked = fetch.call_args.args[0]
@@ -662,7 +662,7 @@ class PacketTests(PacketTestCase):
     def test_a_warning_gets_its_own_section_without_touching_the_alert_state(self):
         results = synthetic_results()
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         closes = [*RISING, 95.0]
         days, day = [], AS_OF.date()
         while len(days) < len(closes):
@@ -675,7 +675,7 @@ class PacketTests(PacketTestCase):
             patch.object(briefing, "fetch_history", return_value=({"T01": history}, [])),
         ):
             result = briefing.build_briefing(
-                holdings, accounts, total, AS_OF, "block", results, live_build=True)
+                holdings, total, AS_OF, results, live_build=True)
         act = result.packet.split("## Act today")[1].split("## ")[0]
         self.assertEqual(act.strip(), "_No alerts today._")
         info = result.packet.split("## Breakdowns and recoveries (info only)")[1].split("## ")[0]

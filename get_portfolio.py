@@ -402,7 +402,7 @@ def fetch_position_lots(accounts_api, lots_url: str) -> list[dict]:
     return _retry_read(request)
 
 
-def attach_lots(accounts_api, holdings, verbose: bool = False, strict: bool = True) -> None:
+def attach_lots(accounts_api, holdings, verbose: bool = False) -> None:
     """Fill holding['lots'] from lotsDetails when the portfolio view omitted them."""
     pending = [
         h for h in holdings
@@ -422,7 +422,7 @@ def attach_lots(accounts_api, holdings, verbose: bool = False, strict: bool = Tr
             failures.append(f"{h.get('symbol')}: {exc}")
             if verbose:
                 print(f"  Could not load lots for {h.get('symbol')}: {exc}")
-    if failures and strict:
+    if failures:
         raise PortfolioDataError("Could not load required tax lots: " + "; ".join(failures))
 
 
@@ -563,12 +563,9 @@ def format_cost_suffix(
     tc = holding.get("total_cost")
     tg = holding.get("total_gain")
     tgp = gain_pct(holding)
-    paid = holding.get("price_paid")
 
     if cps:
         parts.append(f"avg ${cps:,.2f}")
-    elif paid:
-        parts.append(f"paid ${paid:,.2f}")
     if tc:
         parts.append(f"cost ${tc:,.0f}")
     if tg is not None and (tc or tg != 0):
@@ -580,20 +577,7 @@ def format_cost_suffix(
     split = lot_term_split(holding, as_of)
     acq = fmt_acq_range(split["earliest"], split["latest"])
 
-    buckets = holding.get("tax_buckets")
-    if buckets and len(buckets) > 1:
-        loc = []
-        if holding.get("taxable_mv"):
-            loc.append(f"taxable ${holding['taxable_mv']:,.0f}")
-        if holding.get("ira_mv"):
-            loc.append(f"IRA ${holding['ira_mv']:,.0f}")
-        if holding.get("roth_mv"):
-            loc.append(f"Roth ${holding['roth_mv']:,.0f}")
-        if loc:
-            parts.append(" + ".join(loc))
-        if acq:
-            parts.append(f"acq {acq} (see per-account lots for ST/LT)")
-    elif tax_bucket in ("traditional", "roth"):
+    if tax_bucket in ("traditional", "roth"):
         loc = "IRA — no CG tax" if tax_bucket == "traditional" else "Roth — no CG tax"
         if acq:
             parts.append(f"acq {acq} ({loc})")
@@ -611,8 +595,6 @@ def format_cost_suffix(
         else:
             parts.append("holding period unknown")
 
-    if not parts:
-        return " | cost basis unavailable"
     return " | " + "  ".join(parts)
 
 
@@ -768,17 +750,13 @@ def fetch_snps_quote() -> tuple[float, datetime]:
     return parse_snps_quote(response)
 
 
-def list_accounts(accounts_api=None):
+def list_accounts(accounts_api):
     """READ: list brokerage accounts."""
-    if accounts_api is None:
-        accounts_api, _ = get_accounts_api()
     return _retry_read(lambda: accounts_api.list_accounts(resp_format="json"))
 
 
-def get_account_balance(account_id_key: str, account_type: str, accounts_api=None):
+def get_account_balance(account_id_key: str, account_type: str, accounts_api):
     """READ: get authoritative account value, including actual cash."""
-    if accounts_api is None:
-        accounts_api, _ = get_accounts_api()
     return _retry_read(lambda: accounts_api.get_account_balance(
         account_id_key, account_type=account_type or None,
         real_time=True, resp_format="json",
@@ -958,19 +936,17 @@ def _page_positions(response) -> tuple[list, dict]:
     return positions, account_portfolio
 
 
-def get_portfolio(account_id_key: str, accounts_api=None, lots_required: bool = True):
+def get_portfolio(account_id_key: str, accounts_api, lots_required: bool = True):
     """READ: every portfolio position for one account, across all pages.
 
     Returns a single response shaped like E*TRADE's, with all pages' positions
     merged. Never places orders.
     """
-    if accounts_api is None:
-        accounts_api, _ = get_accounts_api()
     try:
         first = _portfolio_page(accounts_api, account_id_key, 1, lots_required)
     except requests.HTTPError as exc:
         # Some accounts reject COMPLETE+lots; retry once without inline lots.
-        # Per-position lot fetches in attach_lots(..., strict=True) remain required.
+        # Per-position lot fetches in attach_lots remain required.
         if not lots_required or _status_code(exc) not in (400, 500):
             raise
         lots_required = False
@@ -1244,7 +1220,7 @@ def fetch_portfolio_block(verbose: bool = True, allow_partial: bool = False):
             raw = get_portfolio(key, accounts_api)
             holdings, position_total = extract_holdings(raw)
             balance_raw = get_account_balance(key, a.get("accountType") or "", accounts_api)
-            attach_lots(accounts_api, holdings, verbose=verbose, strict=True)
+            attach_lots(accounts_api, holdings, verbose=verbose)
             check_lot_quantities(label, holdings)
             total = parse_account_balance(balance_raw)
             apply_cash_lot(
@@ -1264,7 +1240,6 @@ def fetch_portfolio_block(verbose: bool = True, allow_partial: bool = False):
                 "total_value": total,
                 "account_id_key": key,
                 "tax_bucket": tax_bucket_from_account(a),
-                "account_type": a.get("accountType"),
             })
         except AuthExpiredError:
             raise
@@ -1275,7 +1250,6 @@ def fetch_portfolio_block(verbose: bool = True, allow_partial: bool = False):
                 "total_value": 0.0,
                 "account_id_key": key,
                 "tax_bucket": tax_bucket_from_account(a),
-                "account_type": a.get("accountType"),
                 "error": str(e),
             })
 

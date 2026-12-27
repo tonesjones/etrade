@@ -27,19 +27,14 @@ class ConsolidateTests(unittest.TestCase):
                 "total_cost": 900.0, "total_gain": 100.0, "price_paid": 90.0,
             }], 5_000.0),
         ]
-        holdings, accounts = briefing.consolidate(results, 10_000.0)
+        holdings = briefing.consolidate(results, 10_000.0)
         amd = holdings[0]
         self.assertEqual(amd["market_value"], 4_000.0)
         self.assertAlmostEqual(amd["weight"], 40.0)
-        self.assertEqual(amd["quantity"], 40.0)
-        self.assertEqual(amd["total_cost"], 2_400.0)
-        self.assertAlmostEqual(amd["cost_per_share"], 60.0)
-        self.assertAlmostEqual(amd["price_paid"], 60.0)  # quantity-weighted
         self.assertAlmostEqual(amd["total_gain_pct"], 100.0 * 1_600.0 / 2_400.0)
         self.assertEqual(amd["taxable_mv"], 3_000.0)
         self.assertEqual(amd["roth_mv"], 1_000.0)
         self.assertEqual(amd["ira_mv"], 0.0)
-        self.assertEqual(len(accounts), 2)
 
     def test_failed_account_is_excluded(self):
         results = [
@@ -50,9 +45,8 @@ class ConsolidateTests(unittest.TestCase):
                 "symbol": "VOO", "market_value": 999.0, "price": 500.0, "quantity": 2.0,
             }], 999.0), "error": "boom"},
         ]
-        holdings, accounts = briefing.consolidate(results, 500.0)
+        holdings = briefing.consolidate(results, 500.0)
         self.assertEqual(holdings[0]["market_value"], 500.0)
-        self.assertEqual([a["label"] for a in accounts], ["Ok (…1111)"])
 
 
 class SleeveTests(unittest.TestCase):
@@ -66,10 +60,8 @@ class SleeveTests(unittest.TestCase):
             {"symbol": extra, "market_value": 20.0},
             {"symbol": "ZZZ-NOT-A-MEMBER", "market_value": 50.0},
         ]
-        direct_mv, direct_w, _ = briefing.sleeve_stats(holdings, direct, 100.0)
-        broad_mv, broad_w, _ = briefing.sleeve_stats(holdings, broad, 100.0)
-        self.assertEqual((direct_mv, direct_w), (30.0, 30.0))
-        self.assertEqual((broad_mv, broad_w), (50.0, 50.0))
+        self.assertEqual(briefing.sleeve_weight(holdings, direct, 200.0), 15.0)
+        self.assertEqual(briefing.sleeve_weight(holdings, broad, 200.0), 25.0)
 
 
 class LotTermTests(unittest.TestCase):
@@ -104,7 +96,7 @@ class LotTermTests(unittest.TestCase):
             row = {"symbol": "AAA", "quantity": 10.0, "price": 100.0, "market_value": 1000.0} | held
             results = [{"label": "B (…1111)", "tax_bucket": "taxable", "total_value": 1000.0,
                         "holdings": [row]}]
-            holdings, _ = briefing.consolidate(results, 1000.0)
+            holdings = briefing.consolidate(results, 1000.0)
             table = briefing.format_holdings_table(holdings, results, AS_OF)
             self.assertIn("gain unknown on $1,000 of value", table)
             self.assertNotIn("≈ $0", table)
