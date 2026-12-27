@@ -2,6 +2,10 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-27: Key metrics in the research notes
+
+- The channel instructions show the `key_metrics` of each `research` record in `portfolio_context.json`. Before, the build ignored that field. If you use it, run `.\daily.cmd --instructions` and paste the result into your channel.
+
 ## 2026-12-27: Unused code removed
 
 - `get_portfolio.py` no longer adds a block of JSON to the end of its dump.
