@@ -9,7 +9,6 @@ company number. A failure becomes a problem line and never stops the build.
 from __future__ import annotations
 
 import json
-import math
 import os
 import urllib.error
 import urllib.request
@@ -25,24 +24,29 @@ TIMEOUT_SECONDS = 20  # one company's facts can run to several megabytes
 
 YEAR_DAYS = (350, 380)  # covers 52- and 53-week fiscal years
 QUARTER_DAYS = (80, 100)
-YEARS_SHOWN = 5
-# These can carry a trailing 12 months, which isn't a fiscal year.
-INTERIM_FORMS = ("10-Q", "6-K", "8-K")
+# Proxy statements and offering documents repeat figures too, sometimes in thousands.
+ANNUAL_FORMS = ("10-K", "20-F", "40-F")
+QUARTER_FORMS = ("10-Q", "6-K")
 # A foreign company files its annual report up to four months after its year ends.
 MAX_YEAR_AGE_DAYS = 500
 
-# The total comes first: contract revenue can leave out leases or interest.
+# Totals come first: contract revenue can leave out leases or interest.
 REVENUE = (
+    "RevenuesNetOfInterestExpense",
     "Revenues",
     "RevenueFromContractWithCustomerExcludingAssessedTax",
     "RevenueFromContractWithCustomerIncludingAssessedTax",
     "Revenue",  # IFRS
 )
+# A lender whose only revenue tag is a contract one reports fees there, not its total.
+CONTRACT_PREFIX = "RevenueFromContract"
+LENDER = "NoninterestIncome"
 GROSS = ("GrossProfit",)
 OPERATING = ("OperatingIncomeLoss", "ProfitLossFromOperatingActivities")
 NET = ("NetIncomeLoss", "ProfitLossAttributableToOwnersOfParent", "ProfitLoss")
 
 Period = tuple[date, date]
+Tags = dict[str, dict[str, dict[Period, float]]]  # tag, currency, period
 
 
 @dataclass(frozen=True)
@@ -79,84 +83,52 @@ def parse_ciks(payload: dict) -> dict[str, int]:
     return {str(row["ticker"]).upper(): int(row["cik_str"]) for row in payload.values()}
 
 
-def _periods(tag: dict, currency: str, days: tuple[int, int]) -> dict[Period, float]:
-    """Values by period length. The latest filing wins, so a restated figure replaces the old."""
-    found: dict[Period, tuple[str, float]] = {}
-    for fact in tag.get("units", {}).get(currency, []):
-        if not fact.get("start") or fact.get("val") is None:
-            continue
-        if days == YEAR_DAYS and (fact.get("form") or "").startswith(INTERIM_FORMS):
-            continue
-        period = date.fromisoformat(fact["start"]), date.fromisoformat(fact["end"])
-        if not days[0] <= (period[1] - period[0]).days <= days[1]:
-            continue
-        filed = fact.get("filed") or ""
-        if period not in found or filed >= found[period][0]:
-            found[period] = filed, float(fact["val"])
-    return {period: value for period, (_filed, value) in found.items()}
+def _latest_filing(facts: dict, forms: tuple[str, ...], days: tuple[int, int]) -> Tags:
+    """Every figure of the wanted length in the newest filing that reports revenue.
+
+    One filing states all its periods on the same basis. Figures from several filings can
+    differ in scope, for example after a spin-off, and would look like growth or a decline.
+    """
+    filings: dict[str, Tags] = {}
+    newest: dict[str, tuple[date, str]] = {}
+    for name in (*REVENUE, *GROSS, *OPERATING, *NET, LENDER):
+        for currency, reported in facts.get(name, {}).get("units", {}).items():
+            for fact in reported:
+                if not (fact.get("form") or "").startswith(forms):
+                    continue
+                if not fact.get("start") or fact.get("val") is None:
+                    continue
+                start, end = date.fromisoformat(fact["start"]), date.fromisoformat(fact["end"])
+                if not days[0] <= (end - start).days <= days[1]:
+                    continue
+                filing, value = fact.get("accn") or "", float(fact["val"])
+                tags = filings.setdefault(filing, {})
+                tags.setdefault(name, {}).setdefault(currency, {})[start, end] = value
+                if name in REVENUE and value > 0:
+                    rank = end, fact.get("filed") or ""
+                    newest[filing] = max(newest.get(filing, rank), rank)
+    return filings[max(newest, key=newest.get)] if newest else {}
 
 
-def _revenue_options(
-    facts: dict, currency: str, days: tuple[int, int]
-) -> list[dict[Period, float]]:
-    """Positive revenue by period, for each tag that has any."""
+def _results(tags: Tags) -> tuple[str, list[Results]]:
+    """Currency and results by period, oldest first, from the figures of one filing."""
     options = []
     for name in REVENUE:
-        periods = _periods(facts.get(name, {}), currency, days)
-        if positive := {period: value for period, value in periods.items() if value > 0}:
-            options.append(positive)
-    return options
-
-
-def _revenue(facts: dict, currency: str, days: tuple[int, int]) -> dict[Period, float]:
-    """The first listed tag that reaches the newest period, with its gaps filled where safe.
-
-    Companies change tags, which leaves gaps. Two tags can also measure revenue differently,
-    and a seam between them would look like growth or a decline. So another tag fills a gap
-    only when the two agree on every period they share, and share at least one.
-    """
-    options = _revenue_options(facts, currency, days)
+        if name.startswith(CONTRACT_PREFIX) and LENDER in tags:
+            continue
+        for currency, periods in tags.get(name, {}).items():
+            if positive := {period: value for period, value in periods.items() if value > 0}:
+                options.append((currency, positive))
     if not options:
-        return {}
-    chosen = max(options, key=lambda option: max(end for _start, end in option))
-    filled = dict(chosen)
-    for option in options:
-        shared = filled.keys() & option.keys()
-        if shared and all(math.isclose(filled[p], option[p], rel_tol=0.001) for p in shared):
-            filled = option | filled
-    return filled
-
-
-def _currency(facts: dict) -> str | None:
-    """The currency of the newest annual revenue, and of the most years when several tie.
-
-    A filer can change its currency, or add a USD translation of its latest year.
-    """
-    ranks: dict[str, tuple[date, int]] = {}
-    for unit in {unit: None for name in REVENUE for unit in facts.get(name, {}).get("units", {})}:
-        options = _revenue_options(facts, unit, YEAR_DAYS)
-        ends = {end for option in options for _start, end in option}
-        if ends:
-            ranks[unit] = max(ends), len(ends)
-    return max(ranks, key=ranks.get, default=None)
-
-
-def _unbroken(years: list[Results]) -> list[Results]:
-    """The latest years with no gap between them, so an arrow always means one year."""
-    start = len(years) - 1
-    while start > 0 and (
-        YEAR_DAYS[0] <= (years[start].end - years[start - 1].end).days <= YEAR_DAYS[1]
-    ):
-        start -= 1
-    return years[start:]
-
-
-def _results(facts: dict, currency: str, days: tuple[int, int]) -> list[Results]:
-    revenue = _revenue(facts, currency, days)
+        return "", []
+    # The newest period wins, then the most periods: a USD translation often covers one year.
+    currency, revenue = max(
+        options, key=lambda option: (max(end for _start, end in option[1]), len(option[1]))
+    )
 
     def margin(names, period: Period) -> float | None:
         for name in names:
-            value = _periods(facts.get(name, {}), currency, days).get(period)
+            value = tags.get(name, {}).get(currency, {}).get(period)
             if value is not None:
                 return value / revenue[period] * 100
         return None
@@ -168,31 +140,39 @@ def _results(facts: dict, currency: str, days: tuple[int, int]) -> list[Results]
         )
         for period in sorted(revenue)
     }
-    return [by_end[end] for end in sorted(by_end)]
+    return currency, [by_end[end] for end in sorted(by_end)]
+
+
+def _a_year_apart(earlier: Results, later: Results) -> bool:
+    return YEAR_DAYS[0] <= (later.end - earlier.end).days <= YEAR_DAYS[1]
 
 
 def parse_facts(payload: dict, today: date) -> Financials:
-    """Annual history and the latest quarter. Raises LookupError when there is nothing current."""
-    taxonomies = payload["facts"]
+    """The latest annual report's years, and the latest quarter when it's newer.
+
+    Raises LookupError when there is nothing current.
+    """
     options = []
     for name in ("us-gaap", "ifrs-full"):
-        facts = taxonomies.get(name, {})
-        currency = _currency(facts)
-        if currency and (years := _results(facts, currency, YEAR_DAYS)):
+        facts = payload["facts"].get(name, {})
+        currency, years = _results(_latest_filing(facts, ANNUAL_FORMS, YEAR_DAYS))
+        if years:
             options.append((years[-1].end, facts, currency, years))
     if not options:
         raise LookupError("no annual revenue")
     last_end, facts, currency, years = max(options, key=lambda option: option[0])
     if (today - last_end).days > MAX_YEAR_AGE_DAYS:
         raise LookupError("no recent annual revenue")
+    first = len(years) - 1
+    while first > 0 and _a_year_apart(years[first - 1], years[first]):
+        first -= 1  # stop at a gap, so an arrow always means one year
 
-    quarters = _results(facts, currency, QUARTER_DAYS)
-    quarter = quarters[-1] if quarters and quarters[-1].end > last_end else None
-    year_ago = quarter and next(
-        (q for q in quarters
-         if YEAR_DAYS[0] <= (quarter.end - q.end).days <= YEAR_DAYS[1]), None
-    )
-    return Financials(currency, tuple(_unbroken(years)[-YEARS_SHOWN:]), quarter, year_ago)
+    quarter = year_ago = None
+    quarter_currency, quarters = _results(_latest_filing(facts, QUARTER_FORMS, QUARTER_DAYS))
+    if quarters and quarter_currency == currency and quarters[-1].end > last_end:
+        quarter = quarters[-1]
+        year_ago = next((q for q in quarters if _a_year_apart(q, quarter)), None)
+    return Financials(currency, tuple(years[first:]), quarter, year_ago)
 
 
 def fetch_financials(
@@ -225,6 +205,11 @@ def fetch_financials(
         try:
             payload = _get_json(FACTS_URL.format(cik=cik), email)
         except FETCH_ERRORS as exc:
+            if getattr(exc, "code", None) == 404:  # the SEC answered: it has no figures
+                found[symbol] = None
+                problems.append(f"{symbol}: no figures in the SEC's data")
+                failures = 0
+                continue
             problems.append(f"{symbol}: {_why(exc)}")
             failures += 1
             if failures >= MAX_FAILURES_IN_A_ROW:

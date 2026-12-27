@@ -13,10 +13,14 @@ EMAIL = "owner@example.com"
 CONTRACT = "RevenueFromContractWithCustomerExcludingAssessedTax"
 
 
-def fact(end, value, days=364, filed="2026-02-01"):
+def fact(end, value, days=364, form="10-K", accn="annual", filed="2026-02-01"):
     end = date.fromisoformat(end)
     return {"start": (end - timedelta(days)).isoformat(), "end": end.isoformat(),
-            "val": value, "filed": filed}
+            "val": value, "form": form, "accn": accn, "filed": filed}
+
+
+def quarter(end, value, days=91):
+    return fact(end, value, days, "10-Q", "quarterly", "2026-10-30")
 
 
 def tag(*facts, unit="USD"):
@@ -35,82 +39,63 @@ def years(*values, last=2025, scale=1e9):
 class ParseTests(unittest.TestCase):
     def test_years_margins_and_the_newer_quarter(self):
         data = sec.parse_facts(payload(
-            Revenues=tag(*years(1, 2, 4, 5, 8, 10), fact("2025-09-30", 2e9, 91),
-                         fact("2026-09-30", 3e9, 91), fact("2026-09-30", 9e9, 272)),
-            GrossProfit=tag(*years(1, 1, 2, 3, 4, 6)),
-            OperatingIncomeLoss=tag(*years(-1, 0, 1, 1, 2, 3), fact("2025-09-30", 2e8, 91),
-                                    fact("2026-09-30", 6e8, 91)),
+            Revenues=tag(*years(5, 8, 10), quarter("2025-09-30", 2e9),
+                         quarter("2026-09-30", 3e9), quarter("2026-09-30", 9e9, 272)),
+            GrossProfit=tag(*years(3, 4, 6)),
+            OperatingIncomeLoss=tag(*years(-1, 2, 3), quarter("2025-09-30", 2e8),
+                                    quarter("2026-09-30", 6e8)),
         ), TODAY)
-        self.assertEqual(data.currency, "USD")
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [2, 4, 5, 8, 10])
         self.assertEqual(data.years[-1], sec.Results(date(2025, 12, 31), 10e9, 60.0, 30.0, None))
-        self.assertEqual((data.quarter.revenue, data.year_ago.revenue), (3e9, 2e9))
         self.assertEqual(sec.format_financials(data), [
-            "  - Fiscal years ended 2021-12 to 2025-12 (USD): revenue 2.0B → 4.0B → 5.0B → 8.0B "
-            "→ 10.0B; gross margin 50% → 50% → 60% → 50% → 60%; "
-            "operating margin 0% → 25% → 20% → 25% → 30%.",
+            "  - Fiscal years ended 2023-12 to 2025-12 (USD): revenue 5.0B → 8.0B → 10.0B; "
+            "gross margin 60% → 50% → 60%; operating margin -20% → 25% → 30%.",
             "  - Quarter ended 2026-09-30: revenue 3.0B, +50% on the year-ago quarter; "
             "operating margin 20% (was 10%).",
         ])
 
-    def test_a_restated_year_uses_the_latest_filing(self):
-        data = sec.parse_facts(payload(Revenues=tag(
-            fact("2025-12-31", 9e9, filed="2026-08-01"), fact("2025-12-31", 10e9))), TODAY)
-        self.assertEqual([y.revenue for y in data.years], [9e9])
+    def test_every_year_comes_from_the_latest_annual_report(self):
+        """After a spin-off, the new report restates its years and older ones keep the old scope."""
+        old = [f | {"accn": "older", "filed": "2025-02-01"} for f in years(18, 12, 13, last=2024)]
+        data = sec.parse_facts(payload(Revenues=tag(*old, *years(6, 6, 9))), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [6, 6, 9])
 
-    def test_the_newest_tag_wins_and_disagreeing_tags_are_not_spliced(self):
-        data = sec.parse_facts(payload(**{
-            "Revenues": tag(*years(5, 6, last=2020)), CONTRACT: tag(*years(3, 4))}), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
-        both = sec.parse_facts(payload(**{
-            "Revenues": tag(*years(5)), CONTRACT: tag(*years(3, 4))}), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in both.years], [5])  # the total comes first
-
-    def test_an_agreeing_tag_fills_a_gap(self):
-        all_years = years(1, 2, 3, 4, 5)
-        data = sec.parse_facts(payload(**{
-            "Revenues": tag(all_years[0], *all_years[2:]), CONTRACT: tag(*all_years[1:4])}), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [1, 2, 3, 4, 5])
-
-    def test_years_before_an_unfilled_gap_are_left_out(self):
-        all_years = years(1, 2, 3, 4, 5)
-        data = sec.parse_facts(payload(Revenues=tag(all_years[0], *all_years[2:])), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4, 5])
-
-    def test_a_filer_that_changed_currency_uses_the_new_one(self):
-        revenue = tag(*years(5, 6, 7, last=2023), unit="RUB")
-        revenue["units"]["USD"] = years(1, 2)
-        data = sec.parse_facts(payload(Revenues=revenue), TODAY)
-        self.assertEqual((data.currency, len(data.years)), ("USD", 2))
-
-    def test_a_trailing_twelve_months_is_not_a_fiscal_year(self):
-        quarters = [fact("2025-09-30", 2e9, 91), fact("2026-09-30", 3e9, 91)]
-        trailing = fact("2026-09-30", 11e9) | {"form": "10-Q"}
-        data = sec.parse_facts(
-            payload(Revenues=tag(*years(8, 10), *quarters, trailing)), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [8, 10])
+    def test_a_later_proxy_statement_or_interim_report_is_not_an_annual_report(self):
+        proxy = fact("2025-12-31", 3e6, form="DEF 14A", accn="proxy", filed="2026-04-01")
+        trailing = fact("2026-09-30", 11e9, form="10-Q", accn="quarterly", filed="2026-10-30")
+        data = sec.parse_facts(payload(
+            Revenues=tag(*years(8, 10), trailing, quarter("2025-09-30", 2e9),
+                         quarter("2026-09-30", 3e9)),
+            NetIncomeLoss=tag(*years(1, 3), proxy)), TODAY)
+        self.assertEqual([y.net_margin for y in data.years], [12.5, 30.0])
         self.assertEqual(data.quarter.end, date(2026, 9, 30))
 
-    def test_a_zero_never_hides_revenue_in_another_tag_or_currency(self):
+    def test_an_amended_report_replaces_the_original(self):
+        amended = fact("2025-12-31", 9e9, form="10-K/A", accn="amended", filed="2026-08-01")
+        data = sec.parse_facts(payload(Revenues=tag(*years(8, 10), amended)), TODAY)
+        self.assertEqual([y.revenue for y in data.years], [9e9])
+
+    def test_a_total_beats_contract_revenue(self):
+        for total in ("RevenuesNetOfInterestExpense", "Revenues"):
+            with self.subTest(total=total):
+                data = sec.parse_facts(payload(**{
+                    CONTRACT: tag(*years(1, 1)), total: tag(*years(3, 4))}), TODAY)
+                self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
+
+    def test_a_lender_with_only_contract_revenue_has_no_usable_total(self):
+        with self.assertRaises(LookupError):
+            sec.parse_facts(payload(**{
+                CONTRACT: tag(*years(1, 1)), "NoninterestIncome": tag(*years(2, 2))}), TODAY)
+
+    def test_a_zero_never_hides_revenue_in_another_tag(self):
         zero = fact("2025-12-31", 0)
         data = sec.parse_facts(payload(**{
             "Revenues": tag(*years(3, last=2024), zero), CONTRACT: tag(*years(3, 4))}), TODAY)
         self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
-        revenue = tag(*years(3, 4, last=2025), unit="EUR")
-        revenue["units"]["USD"] = [fact("2026-06-30", 0)]
-        self.assertEqual(sec.parse_facts(payload(Revenues=revenue), TODAY).currency, "EUR")
 
-    def test_a_third_tag_must_agree_with_the_filled_series(self):
-        data = sec.parse_facts(payload(**{
-            "Revenues": tag(*years(5)), CONTRACT: tag(*years(4, 5)),
-            "Revenue": tag(*years(1, 9, 5))}), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [4, 5])
-
-    def test_empty_dates_in_one_fact_are_tolerated(self):
-        broken = [fact("2024-12-31", 1e9) | {"start": None},
-                  fact("2025-12-31", 5e9) | {"filed": None}]
-        data = sec.parse_facts(payload(Revenues=tag(*broken, *years(4, 5))), TODAY)
-        self.assertEqual([y.revenue / 1e9 for y in data.years], [4, 5])
+    def test_years_before_a_gap_are_left_out(self):
+        first, _gap, *rest = years(1, 2, 3, 4)
+        data = sec.parse_facts(payload(Revenues=tag(first, *rest)), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [3, 4])
 
     def test_an_ifrs_filer_keeps_its_main_currency(self):
         revenue = tag(*years(100, 200), unit="TWD")
@@ -124,9 +109,16 @@ class ParseTests(unittest.TestCase):
 
     def test_a_quarter_older_than_the_last_year_is_left_out(self):
         data = sec.parse_facts(payload(Revenues=tag(
-            *years(10), fact("2025-09-30", 3e9, 91), fact("2024-09-30", 2e9, 91))), TODAY)
+            *years(10), quarter("2025-09-30", 3e9), quarter("2024-09-30", 2e9))), TODAY)
         self.assertIsNone(data.quarter)
         self.assertEqual(len(sec.format_financials(data)), 1)
+
+    def test_empty_fields_in_one_fact_are_tolerated(self):
+        broken = [fact("2024-12-31", 1e9) | {"start": None},
+                  fact("2025-12-31", 5e9) | {"filed": None},
+                  fact("2025-12-31", 7e9) | {"form": None}]
+        data = sec.parse_facts(payload(Revenues=tag(*broken, *years(4, 5))), TODAY)
+        self.assertEqual([y.revenue / 1e9 for y in data.years], [4, 5])
 
     def test_nothing_current_is_an_error(self):
         for bad in (payload(), payload(Revenues=tag(*years(5, last=2023))),
@@ -158,12 +150,20 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(self.get.call_args_list[1].args[0].endswith("CIK0000000008.json"))
 
     def test_failures_are_reported_without_the_address(self):
-        missing = urllib.error.HTTPError(f"https://x/{EMAIL}", 404, EMAIL, None, None)
+        missing = urllib.error.HTTPError(f"https://x/{EMAIL}", 503, EMAIL, None, None)
         found, problems = self.fetch(["BRK.B", "WLA"], self.LIST, missing, {"facts": {}})
         self.assertEqual(found, {"WLA": None})  # BRK.B is left out, so it's tried again
-        self.assertEqual(problems, ["BRK.B: HTTPError 404", "WLA: no usable annual revenue"])
+        self.assertEqual(problems, ["BRK.B: HTTPError 503", "WLA: no usable annual revenue"])
         self.assertEqual(self.fetch(["WLA"], TimeoutError(EMAIL)),
                          ({}, ["company list: TimeoutError"]))
+
+    def test_a_404_means_no_figures_and_never_stops_the_rest(self):
+        names = ["AA", "BB", "CC", "DD"]
+        listed = {str(i): {"cik_str": i, "ticker": n} for i, n in enumerate(names)}
+        gone = [urllib.error.HTTPError("https://x", 404, "", None, None) for _ in range(3)]
+        found, problems = self.fetch(names, listed, *gone, payload(Revenues=tag(*years(5))))
+        self.assertEqual([bool(found[n]) for n in names], [False, False, False, True])
+        self.assertEqual(problems[0], "AA: no figures in the SEC's data")
 
     def test_three_failed_requests_in_a_row_stop_the_rest(self):
         names = ["AA", "BB", "CC", "DD"]

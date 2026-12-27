@@ -220,10 +220,10 @@ The data is free and needs no account, but the SEC asks automated clients for a 
 
 Each name gets up to two more lines, once per stay in the zone. They normally appear the day the name enters. A name that was already in the zone gets them on the next build, and a failed request is tried again on the next build. The build records the date in `briefings/alert_state.json` under the key `sec_history:<TICKER>`.
 
-- **Fiscal years:** revenue and gross, operating, and net margin for up to five years, oldest first. A dash means the filing doesn't report the figure.
+- **Fiscal years:** revenue and gross, operating, and net margin for the years in the latest annual report, usually three, oldest first. A dash means the filing doesn't report the figure.
 - **Quarter:** the latest quarter's revenue change on the year-ago quarter, and the operating margin for both. The line appears only when the quarter is newer than the last fiscal year. Most foreign companies don't file quarterly figures in this data, so they have no such line.
 
-The SEC's data can trail a company's latest report by a quarter or more, and some foreign companies, such as TSM, may have no recent annual revenue in it. Amounts are in the currency the company reports in. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
+The SEC's data can trail a company's latest report by a quarter or more, and some foreign companies, such as TSM, may have no recent annual revenue in it. Amounts are in the currency the company reports in. All the years come from one filing, and the quarter and its year-ago figure from another, so a spin-off or a restatement doesn't look like a change in the business. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
 
 ## Read the Band + BX check
 

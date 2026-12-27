@@ -195,6 +195,11 @@ class SecHistoryOnceTests(WatchlistTestCase):
         self.assertIn("- No SEC history: WLA: no usable annual revenue.", packet)
         self.assertEqual(self.day(2, ({}, []))[1], [])
 
+    def test_a_failed_rebuild_on_the_first_day_is_tried_again(self):
+        self.day(0, ({"WLA": self.HISTORY}, []))
+        self.assertNotIn("Fiscal years", self.day(0, ({}, ["WLA: TimeoutError"]))[0])
+        self.assertEqual(self.day(1, ({"WLA": self.HISTORY}, []))[1], ["WLA"])
+
     def test_a_name_already_in_the_zone_gets_its_history(self):
         self.day(0, ({}, []))  # no contact address yet
         packet, asked = self.day(1, ({"WLA": self.HISTORY}, []))

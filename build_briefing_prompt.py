@@ -840,16 +840,14 @@ def build_briefing(
     financials, financial_problems = {}, []
     if live_build:
         # Shown once per stay in the zone, because the channel keeps earlier packets.
+        # A name shown today is asked for again, so a same-day rebuild carries it too.
+        in_zone = [entry.symbol for entry, _quote in zone.in_zone]
         shown = {
-            entry.symbol: saved_state[SEC_PREFIX + entry.symbol]
-            for entry, _quote in zone.in_zone if SEC_PREFIX + entry.symbol in saved_state
+            symbol: day for symbol in in_zone
+            if (day := saved_state.get(SEC_PREFIX + symbol, "")) and day < today.isoformat()
         }
         financials, financial_problems = fetch_financials(
-            [
-                entry.symbol for entry, _quote in zone.in_zone
-                if shown.get(entry.symbol, today.isoformat()) >= today.isoformat()
-            ],
-            today,
+            [symbol for symbol in in_zone if symbol not in shown], today
         )
         shown |= dict.fromkeys(financials, today.isoformat())
         first_seen |= {SEC_PREFIX + symbol: day for symbol, day in shown.items()}
