@@ -134,7 +134,7 @@ class CashLotTests(unittest.TestCase):
                 "Cash": {"moneyMktBalance": 60.0},
             }
         }
-        self.assertEqual(portfolio.parse_account_cash(response), 100.0)
+        self.assertEqual(portfolio.parse_account_cash(response, account_type="CASH"), 100.0)
 
     def test_parse_account_cash_falls_back_to_net_cash(self):
         response = {"BalanceResponse": {"Computed": {"netCash": 250.0}}}
@@ -156,13 +156,6 @@ class CashLotTests(unittest.TestCase):
         with patch.object(portfolio.LOGGER, "warning") as warning:
             self.assertEqual(portfolio.parse_account_cash(response, account_type="CASH"), 40.0)
         warning.assert_called_once()
-
-    def test_parse_account_cash_ordinary_cash_without_margin_is_unchanged(self):
-        response = {"BalanceResponse": {
-            "Computed": {"cashBalance": 40.0},
-            "Cash": {"moneyMktBalance": 60.0},
-        }}
-        self.assertEqual(portfolio.parse_account_cash(response, account_type="CASH"), 100.0)
 
     def test_official_zero_cash_does_not_synthesize_residual(self):
         holdings = []

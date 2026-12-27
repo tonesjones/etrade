@@ -34,7 +34,7 @@ class ExactQuantityTests(unittest.TestCase):
 class AccountNameFallbackTests(unittest.TestCase):
     def test_underscored_and_restored_markers(self):
         bucket = portfolio.tax_bucket_from_account
-        with self.assertLogs("get_portfolio", level="WARNING"):
+        with self.assertLogs("get_portfolio", level="WARNING") as logs:
             self.assertEqual(bucket({"accountType": "X", "accountName": "ROTH_IRA"}), "roth")
             self.assertEqual(
                 bucket({"accountType": "BENEFICIARY_SEP", "accountDesc": "SEP Plan"}),
@@ -46,6 +46,7 @@ class AccountNameFallbackTests(unittest.TestCase):
                 bucket({"accountType": "PRIME", "accountDesc": "Sept Savings Brokerage"}),
                 "taxable",
             )
+        self.assertTrue(all("Unrecognized" in line for line in logs.output))
 
 
 if __name__ == "__main__":

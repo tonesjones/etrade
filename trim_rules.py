@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from get_portfolio import account_tail, term_from_lot
+from get_portfolio import account_tail, holding_lots, term_from_lot
 from portfolio_policy import TrimRules
 
 _DATED_WEIGHTS = re.compile(r"^weights_(\d{4}-\d{2}-\d{2})\.json$")
@@ -114,18 +114,6 @@ def sleeve_breach_streak(history: list[dict], cap_pct: float) -> int:
     return streak
 
 
-def _holding_lots(holding: dict) -> list[dict]:
-    if holding.get("lots"):
-        return holding["lots"]
-    if holding.get("date_acquired"):
-        return [{
-            "qty": holding.get("quantity") or 0.0,
-            "total_cost": holding.get("total_cost") or 0.0,
-            "acquired": holding["date_acquired"],
-        }]
-    return []
-
-
 def candidate_legs(results, symbols, as_of: datetime, rules: TrimRules) -> list[Leg]:
     """Every sellable piece of the symbols, cheapest tax per dollar first.
 
@@ -154,7 +142,7 @@ def candidate_legs(results, symbols, as_of: datetime, rules: TrimRules) -> list[
                     account, bucket, symbol, None, qty, value, None, None, 0.0
                 )))
                 continue
-            for lot in _holding_lots(holding):
+            for lot in holding_lots(holding):
                 lot_qty = lot.get("qty") or 0.0
                 if lot_qty <= 0:
                     continue

@@ -36,6 +36,7 @@ import pyetrade
 import requests
 from dotenv import load_dotenv
 
+from briefing_formatting import fmt_money
 from portfolio_policy import active_policy, load_policy, set_active_policy
 
 # Accounts client construction is restricted to the read-only Accounts API.
@@ -345,6 +346,20 @@ def extract_lots(pos: dict) -> list[dict]:
     return lots
 
 
+def holding_lots(holding: dict) -> list[dict]:
+    """The holding's lots, or one lot made from its acquired date. An unknown gain stays None."""
+    if holding.get("lots"):
+        return holding["lots"]
+    if holding.get("date_acquired"):
+        return [{
+            "qty": holding.get("quantity") or 0.0,
+            "total_cost": holding.get("total_cost") or 0.0,
+            "total_gain": holding.get("total_gain"),
+            "acquired": holding["date_acquired"],
+        }]
+    return []
+
+
 # E*TRADE documents PositionLot.termCode only as "The term code", so the
 # 1 = LT / 2 = ST reading is an inference. The acquired date decides; the code is
 # used only when the date is missing, and a disagreement is surfaced for review.
@@ -503,11 +518,7 @@ def lot_term_split(holding: dict, as_of: datetime) -> dict:
 
 def fmt_signed_money(x: float) -> str:
     sign = "+" if x > 0 else ("-" if x < 0 else "")
-    ax = abs(x)
-    if ax >= 1_000_000:
-        body = f"${ax / 1_000_000:.2f}M".replace(".00M", "M")
-        return f"{sign}{body}"
-    return f"{sign}${ax:,.0f}"
+    return sign + fmt_money(abs(x))
 
 
 def fmt_signed_pct(x: float) -> str:
@@ -849,7 +860,6 @@ def cash_holding(amount: float) -> dict:
         "total_gain": None,
         "total_gain_pct": None,
         "date_acquired": None,
-        "position_id": None,
         "lots_details": None,
         "lots": [],
     }
@@ -1008,19 +1018,7 @@ def _option_display_symbol(underlying, product) -> str:
 
 def extract_holdings(portfolio_resp):
     """Parse portfolio response into holdings list and total value."""
-    try:
-        portfolios = portfolio_resp["PortfolioResponse"]["AccountPortfolio"]
-        if isinstance(portfolios, dict):
-            portfolios = [portfolios]
-        account_portfolio = portfolios[0]
-        positions = account_portfolio.get("Position", [])
-        if isinstance(positions, dict):
-            positions = [positions]
-        if not isinstance(positions, list):
-            raise TypeError("Position must be a list or object")
-    except (KeyError, IndexError, TypeError) as exc:
-        raise PortfolioDataError("Unrecognized portfolio response") from exc
-
+    positions, _ = _page_positions(portfolio_resp)
     holdings = []
     total_value = 0.0
 
@@ -1067,7 +1065,6 @@ def extract_holdings(portfolio_resp):
                 "total_gain": total_gain,
                 "total_gain_pct": total_gain_pct,
                 "date_acquired": parse_etrade_date(_first(pos, "dateAcquired")),
-                "position_id": _first(pos, "positionId"),
                 "lots_details": _first(pos, "lotsDetails"),
                 "lots": extract_lots(pos),
             })

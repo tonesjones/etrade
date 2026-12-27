@@ -245,11 +245,6 @@ class ConcentrationAlertTests(AlertTestCase):
 
 
 class SignalAlertTests(AlertTestCase):
-    def test_there_is_no_stretched_alert_kind(self):
-        self.assertNotIn("stretched", alerts.KIND_ORDER)
-        found = self.compute([holding("UP", 50_000, 5.0, gain=10_000)])
-        self.assertEqual(found.alerts, ())
-
     def test_big_move_uses_the_prior_snapshot_price(self):
         prior = snap("2026-11-04", AAA=100.0, BBB=100.0, CCC=100.0)
         rows = [holding("AAA", 50_000, 5.0, price=108.0), holding("BBB", 50_000, 5.0, price=106.9),

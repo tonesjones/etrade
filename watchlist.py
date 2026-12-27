@@ -98,10 +98,7 @@ def format_watchlist(
             tags.append(f"held, {fmt_weight(weights[entry.symbol])}")
         if entry.symbol in ai_cycle:
             tags.append("AI-cycle")
-        high = f"${quote.high52:,.2f}"
-        if quote.high52_date:
-            high += f" on {quote.high52_date.isoformat()}"
-        parts = [f"{quote.from_52w_high:+.0f}% from its 52-week high ({high})"]
+        parts = [f"{quote.from_52w_high:+.0f}% from its 52-week high ({quote.high52_text})"]
         if quote.low52 is not None:
             parts.append(f"52-week low ${quote.low52:,.2f}")
         if quote.pe is not None:

@@ -49,6 +49,12 @@ def yahoo_ticker(symbol: str) -> str:
     return symbol.replace(".", "-")
 
 
+def error_name(exc: Exception) -> str:
+    """Exception type and HTTP status only, so no URL or address reaches the packet."""
+    status = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
+    return type(exc).__name__ + status
+
+
 def _get_json(url: str) -> dict:
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -120,8 +126,7 @@ def fetch_history(
         try:
             bars, price = parse_chart(_get_json(CHART_URL.format(ticker=ticker)), now)
         except FETCH_ERRORS as exc:
-            status = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
-            problems.append(f"{symbol}: {type(exc).__name__}{status}")
+            problems.append(f"{symbol}: {error_name(exc)}")
             failures += 1
             if failures >= MAX_FAILURES_IN_A_ROW:
                 if skipped := len(wanted) - index - 1:

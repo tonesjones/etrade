@@ -15,12 +15,13 @@ from datetime import date, datetime
 from pathlib import Path
 
 from briefing_formatting import fmt_money, fmt_qty, fmt_weight
-from briefing_snapshots import observed_changes
+from briefing_snapshots import observed_changes, snapshot_day
 from get_portfolio import (
     account_tail,
     atomic_write_text,
     days_to_long_term,
     fmt_signed_money,
+    holding_lots,
     is_cash_symbol,
     long_term_date,
 )
@@ -108,14 +109,7 @@ def _taxable_lots(results):
             symbol = holding.get("symbol") or ""
             if not symbol or " " in symbol or is_cash_symbol(symbol):
                 continue
-            lots = holding.get("lots") or []
-            if not lots and holding.get("date_acquired"):
-                lots = [{
-                    "qty": holding.get("quantity") or 0.0,
-                    "total_gain": holding.get("total_gain"),
-                    "acquired": holding["date_acquired"],
-                }]
-            for lot in lots:
+            for lot in holding_lots(holding):
                 yield tail, symbol, lot
 
 
@@ -242,7 +236,7 @@ def _day_change(quote: Quote | None, as_of: datetime) -> str:
 def _big_moves(holdings, history, prior_snap, as_of: datetime, quotes) -> list[Alert]:
     policy = active_policy()
     prior_rows = {row.get("symbol"): row for row in (prior_snap or {}).get("holdings") or []}
-    prior_date = str((prior_snap or {}).get("date") or (prior_snap or {}).get("as_of") or "")[:10]
+    prior_date = snapshot_day(prior_snap)
     alerts = []
     for h in holdings:
         symbol = h["symbol"]
