@@ -138,7 +138,7 @@ Done when:
 Done when:
 - The packet lists holdings and watchlist names that report within 14 days, from E*TRADE quotes.
 - The instructions ask for open-market insider purchases on buy-zone names, as context only.
-- A buy-zone name shows its revenue and margin history when `SEC_CONTACT_EMAIL` is set. Without it, the build makes no SEC request.
+- A buy-zone name shows its revenue and margin history once per stay in the zone when `SEC_CONTACT_EMAIL` is set. Without it, the build makes no SEC request.
 - One live `.\daily.cmd` run shows the earnings dates and one SEC history.
 
 ### Nice later

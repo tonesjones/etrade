@@ -5,8 +5,8 @@ Changes that affect how you run the briefing, newest first. Pull request numbers
 ## 2026-12-27: Earnings dates, insider buying, and SEC results
 
 - A new section, Earnings in the next 14 days, lists the holdings and watchlist names that report soon. The dates come from the E\*TRADE quote request the build already makes.
-- Watchlist names in a buy zone can show up to five years of revenue and margins from their SEC filings, plus the latest quarter. This is off until you set `SEC_CONTACT_EMAIL` in `.env`. See [Add revenue and margin history](README.md#add-revenue-and-margin-history).
-- The channel instructions ask for recent open-market insider purchases on buy-zone names, as context only. They also explain the two additions above. Run `.\daily.cmd --instructions` and paste the result into your channel.
+- Watchlist names in a buy zone can show up to five years of revenue and margins from their SEC filings, plus the latest quarter. They show once per stay in the zone. This is off until you set `SEC_CONTACT_EMAIL` in `.env`. See [Add revenue and margin history](README.md#add-revenue-and-margin-history).
+- The channel instructions ask for recent open-market insider purchases on buy-zone names, as context only. The model gives a buy-zone name the full check once, then mentions it only when news changes its view. They also explain the two additions above. Run `.\daily.cmd --instructions` and paste the result into your channel.
 
 ## 2026-12-24: AI-cycle ideas carry a warning
 

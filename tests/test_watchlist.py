@@ -165,6 +165,44 @@ class FirstSeenTests(WatchlistTestCase):
         self.assertNotIn("buy_zone:WLA", state["first_seen"])
 
 
+class SecHistoryOnceTests(WatchlistTestCase):
+    YEAR = sec_financials.Results(date(2025, 12, 31), 2e9, None, 10.0, 8.0)
+    HISTORY = sec_financials.Financials("USD", (YEAR,))
+
+    def day(self, offset, reply, drop=-32.0):
+        """Build and save one packet. Returns it with the names the SEC was asked for."""
+        as_of = AS_OF + timedelta(days=offset)
+        with (patch.object(briefing, "save_portfolio_block"),
+              patch.object(briefing, "fetch_financials", return_value=reply) as fetch):
+            built = self.build_with(["WLA"], [tech("WLA", drop=drop)], as_of=as_of)
+            briefing.save_briefing_result(built, "block", as_of)
+        return built.packet, list(fetch.call_args.args[0])
+
+    def test_shown_on_one_day_and_again_after_leaving_the_zone(self):
+        good, nothing = ({"WLA": self.HISTORY}, []), ({}, [])
+        for _rebuild in range(2):
+            packet, asked = self.day(0, good)
+            self.assertEqual(asked, ["WLA"])
+            self.assertIn("Fiscal years", packet)
+        self.assertEqual(self.day(1, nothing)[1], [])
+        self.assertEqual(self.day(2, nothing, drop=-5.0)[1], [])
+        self.assertEqual(self.day(3, good)[1], ["WLA"])
+
+    def test_a_failed_request_is_tried_again_but_a_name_without_data_is_not(self):
+        self.assertEqual(self.day(0, ({}, ["WLA: TimeoutError"]))[1], ["WLA"])
+        packet, asked = self.day(1, ({"WLA": None}, ["WLA: no usable annual revenue"]))
+        self.assertEqual(asked, ["WLA"])
+        self.assertIn("- No SEC history: WLA: no usable annual revenue.", packet)
+        self.assertEqual(self.day(2, ({}, []))[1], [])
+
+    def test_a_name_already_in_the_zone_gets_its_history(self):
+        self.day(0, ({}, []))  # no contact address yet
+        packet, asked = self.day(1, ({"WLA": self.HISTORY}, []))
+        self.assertEqual(asked, ["WLA"])
+        self.assertIn("In the zone since 2026-11-05.", packet)
+        self.assertIn("Fiscal years", packet)
+
+
 class PolicyTests(unittest.TestCase):
     def temp_policy_path(self) -> Path:
         directory = tempfile.TemporaryDirectory()

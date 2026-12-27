@@ -152,14 +152,15 @@ class FetchTests(unittest.TestCase):
     def test_company_number_lookup_and_unknown_names(self):
         good = payload(Revenues=tag(*years(5)))
         found, problems = self.fetch(["WLA", "BRK.B", "ZZZ"], self.LIST, good, good)
-        self.assertEqual(sorted(found), ["BRK.B", "WLA"])
+        self.assertEqual(sorted(s for s in found if found[s]), ["BRK.B", "WLA"])
+        self.assertIsNone(found["ZZZ"])  # a later try won't help
         self.assertEqual(problems, ["ZZZ: not in the SEC company list"])
         self.assertTrue(self.get.call_args_list[1].args[0].endswith("CIK0000000008.json"))
 
     def test_failures_are_reported_without_the_address(self):
         missing = urllib.error.HTTPError(f"https://x/{EMAIL}", 404, EMAIL, None, None)
         found, problems = self.fetch(["BRK.B", "WLA"], self.LIST, missing, {"facts": {}})
-        self.assertEqual(found, {})
+        self.assertEqual(found, {"WLA": None})  # BRK.B is left out, so it's tried again
         self.assertEqual(problems, ["BRK.B: HTTPError 404", "WLA: no usable annual revenue"])
         self.assertEqual(self.fetch(["WLA"], TimeoutError(EMAIL)),
                          ({}, ["company list: TimeoutError"]))

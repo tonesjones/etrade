@@ -195,8 +195,13 @@ def parse_facts(payload: dict, today: date) -> Financials:
     return Financials(currency, tuple(_unbroken(years)[-YEARS_SHOWN:]), quarter, year_ago)
 
 
-def fetch_financials(symbols, today: date) -> tuple[dict[str, Financials], list[str]]:
+def fetch_financials(
+    symbols, today: date
+) -> tuple[dict[str, Financials | None], list[str]]:
     """Financials per symbol, plus a line for each problem. Never raises.
+
+    None means the SEC has no usable history for the name, so another try won't help. A name
+    whose request failed is left out.
 
     Returns nothing, and makes no request, until the owner sets a contact address.
     """
@@ -208,12 +213,13 @@ def fetch_financials(symbols, today: date) -> tuple[dict[str, Financials], list[
         ciks = parse_ciks(_get_json(TICKERS_URL, email))
     except (*FETCH_ERRORS, AttributeError) as exc:
         return {}, [f"company list: {_why(exc)}"]
-    found: dict[str, Financials] = {}
+    found: dict[str, Financials | None] = {}
     problems: list[str] = []
     failures = 0
     for index, symbol in enumerate(wanted):
         cik = ciks.get(yahoo_ticker(symbol))
         if cik is None:
+            found[symbol] = None
             problems.append(f"{symbol}: not in the SEC company list")
             continue
         try:
@@ -230,6 +236,7 @@ def fetch_financials(symbols, today: date) -> tuple[dict[str, Financials], list[
         try:
             found[symbol] = parse_facts(payload, today)
         except (LookupError, ValueError, TypeError, AttributeError):
+            found[symbol] = None
             problems.append(f"{symbol}: no usable annual revenue")
     return found, problems
 

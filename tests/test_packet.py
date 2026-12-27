@@ -256,13 +256,13 @@ class PacketBuildTests(PacketTestCase):
 class EarningsTests(PacketTestCase):
     TODAY = AS_OF.date()
 
-    def lines(self, days, held=(), watched=(), sectors=None):
+    def lines(self, days, held=(), watched=()):
         quotes = {
             s: replace(quote(s), next_earnings=None if n is None else self.TODAY + timedelta(n))
             for s, n in days.items()
         }
         return briefing.format_earnings(
-            quotes, set(held), set(watched), sectors or {}, self.TODAY).splitlines()
+            quotes, set(held), set(watched), self.TODAY).splitlines()
 
     def test_names_are_grouped_by_date_inside_the_window(self):
         lines = self.lines(
@@ -275,14 +275,13 @@ class EarningsTests(PacketTestCase):
             "- 2026-11-19 (in 14 days): EEE (held)",
         ])
 
-    def test_a_missing_or_past_date_is_named_but_a_fund_is_not(self):
-        lines = self.lines({"AAA": 30, "BBB": None, "CCC": -3, "ETFX": None},
-                           held=["AAA", "BBB", "CCC", "ETFX"], sectors={"ETFX": "Funds"})
-        self.assertEqual(lines, ["- No coming date from E*TRADE: BBB, CCC."])
+    def test_a_missing_or_past_date_is_left_out(self):
+        lines = self.lines({"AAA": 30, "BBB": None, "CCC": -3}, held=["AAA", "BBB", "CCC"])
+        self.assertEqual(lines, [])
 
     def test_no_dates_at_all_is_one_line_and_no_quotes_is_nothing(self):
         self.assertEqual(self.lines({"AAA": None, "BBB": None}, held=["AAA", "BBB"]),
-                         ["- E*TRADE returned no coming earnings dates. Look them up."])
+                         ["- E*TRADE returned no coming earnings dates."])
         self.assertEqual(self.lines({}, held=["AAA"]), [])
         self.assertEqual(self.lines({"SPY": None}), [])  # a market line, not a holding
 

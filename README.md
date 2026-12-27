@@ -78,7 +78,7 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
 | Watchlist in a buy zone | Watchlist names in the buy zone, with their 52-week high and low and the P/E. See [Watch for buy zones](#watch-for-buy-zones). |
-| Earnings in the next 14 days | Holdings and watchlist names that report soon, from E\*TRADE. The dates can be estimates. A company with no coming date is named on one line, and funds are left out once Yahoo Finance identifies them. |
+| Earnings in the next 14 days | Holdings and watchlist names that report soon, from E\*TRADE. The dates can be estimates. One line says so when E\*TRADE returns no dates at all. |
 | Market | SPY, QQQ, and SMH: last price, the day's change, and distance from the 52-week high. Then the portfolio drawdown from its tracked peak. If a quote request fails, one `Quotes unavailable` line gives the reason. |
 | Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
 | Band + BX pullback check | A pullback grade for each holding and watchlist name, and a dip or breakdown status for each holding. See [Read the Band + BX check](#read-the-band--bx-check). |
@@ -218,7 +218,7 @@ SEC_CONTACT_EMAIL=you@example.com
 
 The data is free and needs no account, but the SEC asks automated clients for a contact address. The build sends the address to sec.gov with each request. Without it, the build makes no SEC request, and the run summary says `SEC history: off`.
 
-Each name gets up to two more lines:
+Each name gets up to two more lines, once per stay in the zone. They normally appear the day the name enters. A name that was already in the zone gets them on the next build, and a failed request is tried again on the next build. The build records the date in `briefings/alert_state.json` under the key `sec_history:<TICKER>`.
 
 - **Fiscal years:** revenue and gross, operating, and net margin for up to five years, oldest first. A dash means the filing doesn't report the figure.
 - **Quarter:** the latest quarter's revenue change on the year-ago quarter, and the operating margin for both. The line appears only when the quarter is newer than the last fiscal year. Most foreign companies don't file quarterly figures in this data, so they have no such line.

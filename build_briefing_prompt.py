@@ -73,7 +73,7 @@ from price_history import fetch_history, fetch_sectors
 from sec_financials import EMAIL_KEY, contact_email, fetch_financials
 from setup_lots import load_setup_lots
 from trim_rules import load_snapshot_history, portfolio_signal
-from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
+from watchlist import SEC_PREFIX, evaluate_watchlist, format_watchlist, parse_watchlist
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUT_DIR = PROJECT_ROOT / "prompts"
@@ -690,14 +690,12 @@ def format_cash_by_account(results) -> str:
 EARNINGS_WINDOW_DAYS = 14
 
 
-def format_earnings(
-    quotes: dict[str, Quote], held: set[str], watched: set[str], sectors: dict[str, str], today
-) -> str:
-    """Names that report soon, by date, plus the companies E*TRADE gave no coming date for."""
-    names = sorted(s for s in held | watched if s in quotes and sectors.get(s) != "Funds")
+def format_earnings(quotes: dict[str, Quote], held: set[str], watched: set[str], today) -> str:
+    """Names that report soon, by date. One warning line when E*TRADE gave no dates at all."""
+    names = sorted(s for s in held | watched if s in quotes)
     dates = {s: day for s in names if (day := quotes[s].next_earnings) and day >= today}
     if names and not dates:
-        return "- E*TRADE returned no coming earnings dates. Look them up."
+        return "- E*TRADE returned no coming earnings dates."
     by_day: dict = defaultdict(list)
     for symbol, day in dates.items():
         if (day - today).days <= EARNINGS_WINDOW_DAYS:
@@ -707,8 +705,6 @@ def format_earnings(
         days = (day - today).days
         when = "today" if days == 0 else f"in {days} day{'s' if days > 1 else ''}"
         lines.append(f"- {day.isoformat()} ({when}): {', '.join(by_day[day])}")
-    if unknown := [s for s in names if s not in dates]:
-        lines.append(f"- No coming date from E*TRADE: {', '.join(unknown)}.")
     return "\n".join(lines)
 
 
@@ -843,9 +839,20 @@ def build_briefing(
     today = as_of.date()
     financials, financial_problems = {}, []
     if live_build:
+        # Shown once per stay in the zone, because the channel keeps earlier packets.
+        shown = {
+            entry.symbol: saved_state[SEC_PREFIX + entry.symbol]
+            for entry, _quote in zone.in_zone if SEC_PREFIX + entry.symbol in saved_state
+        }
         financials, financial_problems = fetch_financials(
-            (entry.symbol for entry, _quote in zone.in_zone), today
+            [
+                entry.symbol for entry, _quote in zone.in_zone
+                if shown.get(entry.symbol, today.isoformat()) >= today.isoformat()
+            ],
+            today,
         )
+        shown |= dict.fromkeys(financials, today.isoformat())
+        first_seen |= {SEC_PREFIX + symbol: day for symbol, day in shown.items()}
     readings = [read_symbol(symbol, series, today) for symbol, series in histories.items()]
     band_state = next_state(saved_band, readings, sectors, held, today)
     setup_lots, lot_problems = load_setup_lots(SETUP_LOTS_PATH)
@@ -903,7 +910,7 @@ def build_briefing(
         ),
         earnings_section=_section(
             f"Earnings in the next {EARNINGS_WINDOW_DAYS} days",
-            format_earnings(quotes, held, watched, sectors, today),
+            format_earnings(quotes, held, watched, today),
         ),
         market_section=_section(
             "Market", format_market(quotes, quote_problems, history, as_of)
