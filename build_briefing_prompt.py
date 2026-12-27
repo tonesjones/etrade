@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from alerts import (
     AlertSet,
     compute_alerts,
@@ -91,6 +93,7 @@ INSTRUCTIONS_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "channel_instructions.
 ALERT_STATE_NAME = "alert_state.json"
 SETUP_LOTS_PATH = PROJECT_ROOT / "setup_lots.json"
 BAND_STATE_NAME = "band_bx_state.json"
+COPY_FAILED = 3  # exit code: the output was written, but not copied
 FULL_SEPARATOR = "\n\n---\n\n"
 
 
@@ -101,20 +104,29 @@ class BriefingBuildResult:
     observation_snapshot: dict
     first_seen: dict
     band_state: BandState = EMPTY_STATE
+    incomplete: bool = False
 
 
-def load_portfolio_context(path: Path | None = None) -> tuple[dict, str]:
-    """Load optional, user-maintained research and decision continuity data."""
+class ContextFileError(PortfolioDataError):
+    """portfolio_context.json exists but can't be used."""
+
+
+def load_portfolio_context(path: Path | None = None) -> dict:
+    """The owner's profile, watchlist and research. No file means an empty context.
+
+    A broken file raises, because a packet without the watchlist and the accepted names
+    looks complete.
+    """
     path = path or CONTEXT_PATH
     if not path.exists():
-        return {}, "_No portfolio_context.json found; use the example file to add research continuity._"
+        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {}, f"_portfolio_context.json was not usable: {exc}. Treat context as unavailable._"
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ContextFileError(f"{path.name} isn't readable JSON: {exc}") from exc
     if not isinstance(data, dict):
-        return {}, "_portfolio_context.json must contain a JSON object; treat context as unavailable._"
-    return data, f"_Loaded local portfolio context updated {data.get('updated_at', 'date not recorded')}._"
+        raise ContextFileError(f"{path.name} must contain a JSON object")
+    return data
 
 
 def accepted_above_soft_limit(context: dict) -> frozenset[str]:
@@ -304,6 +316,9 @@ def format_research_records(context: dict) -> str:
     for ticker, record in sorted(records.items()):
         if not isinstance(record, dict):
             continue
+        sources = record.get("sources") or []
+        if not isinstance(sources, list):
+            sources = [sources]
         rows.append(
             "| {ticker} | {reviewed} | {view} | {basis} | {valuation} | {sources} | {trigger} | {missing} |".format(
                 ticker=ticker.upper(),
@@ -311,7 +326,7 @@ def format_research_records(context: dict) -> str:
                 view=record.get("fundamental_view") or "UNKNOWN",
                 basis=record.get("decision_basis") or "UNKNOWN",
                 valuation=record.get("valuation_or_entry") or "UNKNOWN",
-                sources="; ".join(record.get("sources", [])) or "UNKNOWN",
+                sources="; ".join(map(str, sources)) or "UNKNOWN",
                 trigger=record.get("decision_trigger") or "UNKNOWN",
                 missing=record.get("missing_information") or "none recorded",
             )
@@ -459,12 +474,14 @@ def consolidate(results, grand_total: float):
 
 
 def taxable_gain_by_term(results, as_of: datetime) -> dict[str, dict[str, float]]:
-    """Unrealized taxable lot gain per symbol by term, plus value whose term is unknown.
+    """Unrealized taxable lot gain per symbol by term, plus value whose term or gain is unknown.
 
     Lot gains are marked separately from the position, so LT + ST can differ slightly
     from the position P/L; that timing gap is not reported as an unknown term.
     """
-    out: dict[str, dict[str, float]] = defaultdict(lambda: {"LT": 0.0, "ST": 0.0, "unk_mv": 0.0})
+    out: dict[str, dict[str, float]] = defaultdict(
+        lambda: dict.fromkeys(("LT", "ST", "unk_mv", "unk_gain_mv"), 0.0)
+    )
     for result in results or []:
         if result.get("error") or (result.get("tax_bucket") or "taxable") != "taxable":
             continue
@@ -477,6 +494,7 @@ def taxable_gain_by_term(results, as_of: datetime) -> dict[str, dict[str, float]
             row["LT"] += split["lt_gain"]
             row["ST"] += split["st_gain"]
             row["unk_mv"] += split["unk_mv"]
+            row["unk_gain_mv"] += split["unk_gain_mv"]
     return out
 
 
@@ -527,6 +545,8 @@ def format_holdings_table(
             ]
             if term["unk_mv"] >= 1:
                 parts.append(f"term unknown on {fmt_money(term['unk_mv'])} of value")
+            if term["unk_gain_mv"] >= 1:
+                parts.append(f"gain unknown on {fmt_money(term['unk_gain_mv'])} of value")
             taxable = " · ".join(parts) or "≈ $0"
         day, from_high = _quote_cells(quotes.get(symbol), as_of.date())
         rows.append(
@@ -558,11 +578,12 @@ def format_focus_lots(results, symbols, as_of: datetime) -> str:
                     {
                         "qty": h.get("quantity") or 0.0,
                         "total_cost": h.get("total_cost") or 0.0,
-                        "total_gain": h.get("total_gain") or 0.0,
+                        "total_gain": h.get("total_gain"),
                         "acquired": h["date_acquired"],
                     }
                 ]
             for lot in lots:
+                gain = lot.get("total_gain")
                 qty = lot.get("qty") or 0.0
                 cost = lot.get("total_cost") or 0.0
                 per_share = lot.get("price") or (cost / qty if qty else None)
@@ -583,7 +604,7 @@ def format_focus_lots(results, symbols, as_of: datetime) -> str:
                         f"| {h['symbol']} | {acct} | "
                         f"{acquired.strftime('%Y-%m-%d') if acquired else '—'} | {fmt_qty(qty)} | "
                         f"{f'${per_share:,.2f}' if per_share else '—'} | "
-                        f"{fmt_signed_money(lot.get('total_gain') or 0.0)} | "
+                        f"{'—' if gain is None else fmt_signed_money(gain)} | "
                         f"{term} | {to_lt} |",
                     )
                 )
@@ -655,7 +676,9 @@ def format_act_today(found: AlertSet, first_seen: dict, results, as_of: datetime
                 label += f" · {alert.deadline_label}"
             new_lines.append(f"- **{label} · {alert.symbol}:** {alert.text}")
             if alert.sell_candidate:
-                sell = format_sell_line(sell_legs(alert, results, as_of))
+                sell = format_sell_line(
+                    sell_legs(alert, results, as_of), name_symbols=len(alert.symbols) > 1
+                )
                 if sell:
                     new_lines.append(sell)
         else:
@@ -764,6 +787,7 @@ def build_briefing(
     quote_problems=(),
 ) -> BriefingBuildResult:
     policy = active_policy()
+    failed = [r.get("label") or "an account" for r in results or [] if r.get("error")]
     manual = load_manual_holdings()
     quote = None
     quote_error = None
@@ -806,7 +830,9 @@ def build_briefing(
     prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR, OUT_DIR)
     today_observation = observation_snapshot_dict(results, as_of)
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
-    context = load_portfolio_context()[0]
+    if failed:
+        prior_observation = None  # a missing account would look like sold positions
+    context = load_portfolio_context()
     watch_entries = parse_watchlist(context)
     watched = {entry.symbol for entry in watch_entries}
     held = {
@@ -878,6 +904,12 @@ def build_briefing(
         f"Compared with the packet from {prior_date}." if prior_date
         else "First packet: nothing to compare with."
     )
+    incomplete_note = (
+        f"**INCOMPLETE DATA: do not size trades from this packet.** Not loaded: "
+        f"{', '.join(failed)}. Totals, weights, drawdown and alerts leave out "
+        f"{'that account' if len(failed) == 1 else 'those accounts'}, and position changes "
+        "aren't checked." if failed else ""
+    )
     totals_line = (
         f"**Totals:** E*TRADE {fmt_money(grand_total)} · cash and equivalents "
         f"{fmt_money(cash_mv)} ({fmt_weight(cash_w)}) · direct AI/semi {fmt_weight(cluster_w)} "
@@ -891,6 +923,7 @@ def build_briefing(
     )
     packet = _render(
         PACKET_TEMPLATE_PATH,
+        incomplete_note=incomplete_note,
         as_of_str=as_of.strftime("%Y-%m-%d %H:%M"),
         as_of_tz=as_of.tzname() or "ET",
         coverage_note=coverage_note,
@@ -941,6 +974,7 @@ def build_briefing(
         observation_snapshot=today_observation,
         first_seen=first_seen,
         band_state=band_state,
+        incomplete=bool(failed),
     )
 
 
@@ -960,11 +994,19 @@ def build_packet(
 
 def save_briefing_result(
     result: BriefingBuildResult, portfolio_block: str, as_of: datetime
-) -> tuple[Path, Path]:
-    """Persist a fully built packet. Snapshot and alert-state writes happen last."""
-    save_portfolio_block(portfolio_block, as_of=as_of)
+) -> tuple[Path, Path | None]:
+    """Persist a fully built packet. Snapshot and alert-state writes happen last.
+
+    An incomplete packet gets its own file and nothing else, so the next complete build
+    doesn't compare with it.
+    """
     OUT_DIR.mkdir(exist_ok=True)
     date_str = as_of.strftime("%Y-%m-%d")
+    if result.incomplete:
+        partial = OUT_DIR / f"daily_packet_partial_{date_str}.md"
+        atomic_write_text(partial, result.packet)
+        return partial, None
+    save_portfolio_block(portfolio_block, as_of=as_of)
     dated = OUT_DIR / f"daily_packet_{date_str}.md"
     latest = OUT_DIR / "daily_packet_latest.md"
     atomic_write_text(dated, result.packet)
@@ -1003,31 +1045,42 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.policy:
         set_active_policy(load_policy(args.policy))
-    if args.instructions:
-        return _run_instructions()
     try:
+        if args.instructions:
+            return _run_instructions()
         return _run(args)
     except AuthExpiredError as exc:
         print(f"\n{exc}", file=sys.stderr)
         return 2
+    except ContextFileError as exc:
+        print(f"\n{exc}. Fix the file, then run this again.", file=sys.stderr)
+        return 1
 
 
 def _run_instructions() -> int:
-    context, status = load_portfolio_context()
-    if not context and CONTEXT_PATH.exists():
-        print(status, file=sys.stderr)
-    text = render_instructions(context)
+    text = render_instructions(load_portfolio_context())
     OUT_DIR.mkdir(exist_ok=True)
     path = OUT_DIR / "channel_instructions.md"
     atomic_write_text(path, text)
-    clipped = copy_to_clipboard(text)
     print(f"Standing instructions written: {path}")
-    if clipped:
-        print("Clipboard:                     STANDING INSTRUCTIONS copied")
+    if not copy_to_clipboard(text):
+        return _copy_failed(path)
+    print("Clipboard:                     STANDING INSTRUCTIONS copied")
     return 0
 
 
+def _copy_failed(*paths: Path) -> int:
+    print(
+        "Could not copy to the clipboard. Don't paste what it holds now. "
+        f"Copy the text from {' and then '.join(map(str, paths))}.",
+        file=sys.stderr,
+    )
+    return COPY_FAILED
+
+
 def _run(args) -> int:
+    load_dotenv(PROJECT_ROOT / ".env")
+    context = load_portfolio_context()  # a broken file stops the run before any request
     print("Fetching live E*TRADE portfolio...")
     formatted, grand_total, npos, results, as_of = fetch_portfolio_block(
         verbose=True, allow_partial=args.allow_partial
@@ -1039,16 +1092,21 @@ def _run(args) -> int:
     )
     dated, latest = save_briefing_result(result, formatted, as_of)
 
-    text = result.packet
+    text, paths = result.packet, [dated]
     if args.full:
-        context, _status = load_portfolio_context()
-        text = render_instructions(context) + FULL_SEPARATOR + result.packet
+        instructions = render_instructions(context)
+        text = instructions + FULL_SEPARATOR + result.packet
+        paths.insert(0, OUT_DIR / "channel_instructions.md")
+        atomic_write_text(paths[0], instructions)
     clipped = copy_to_clipboard(text)
 
     print()
     print("=" * 60)
     print(f"Packet written:            {dated}")
-    print(f"Also:                      {latest}")
+    if latest:
+        print(f"Also:                      {latest}")
+    if result.incomplete:
+        print("INCOMPLETE DATA:           an account failed. No snapshot or alert date was saved.")
     print(f"Total liquid:              ${grand_total:,.0f}")
     print(f"Positions:                 {npos}")
     if not contact_email():
@@ -1059,7 +1117,7 @@ def _run(args) -> int:
             else "Clipboard:                 PACKET copied"
         )
     print("=" * 60)
-    return 0
+    return 0 if clipped else _copy_failed(*paths)
 
 
 if __name__ == "__main__":

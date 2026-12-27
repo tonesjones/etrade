@@ -167,6 +167,8 @@ class ManualSupplementTests(unittest.TestCase):
             patches = [
                 patch.object(briefing, "BRIEFINGS_DIR", root / "briefings"),
                 patch.object(briefing, "OUT_DIR", root / "prompts"),
+                patch.object(briefing, "CONTEXT_PATH", root / "context.json"),
+                patch.object(briefing, "SETUP_LOTS_PATH", root / "lots.json"),
                 patch.object(briefing, "load_manual_holdings", return_value={
                     "lots": [{"symbol": "SNPS", "acquired": "2024-01-01",
                               "benefit_type": "ESPP", "shares": 169,
@@ -174,7 +176,7 @@ class ManualSupplementTests(unittest.TestCase):
                     "total_shares": 169,
                 }),
             ]
-            with patches[0], patches[1], patches[2], \
+            with patches[0], patches[1], patches[2], patches[3], patches[4], \
                  patch.object(briefing, "fetch_quotes", return_value=({}, [])), \
                  patch.object(briefing, "fetch_history", return_value=({}, [])), \
                  patch.object(briefing, "fetch_sectors", return_value={}), \

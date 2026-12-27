@@ -92,6 +92,24 @@ class LotTermTests(unittest.TestCase):
         self.assertFalse(portfolio.lot_term_conflict({"term_code": 2, "acquired": recent}, AS_OF))
         self.assertEqual(term({"term_code": 1, "acquired": None}, AS_OF), "LT")
 
+    def test_a_missing_lot_gain_is_worked_out_or_shown_as_unknown(self):
+        lot = {"remainingQty": 10, "marketValue": 1000, "acquiredDate": 1770000000000}
+        [known] = portfolio.extract_lots({"PositionLot": lot | {"totalCost": 5000}})
+        self.assertEqual(known["total_gain"], -4000.0)
+        [unknown] = portfolio.extract_lots({"PositionLot": lot})
+        self.assertIsNone(unknown["total_gain"])
+        [zero] = portfolio.extract_lots({"PositionLot": lot | {"totalGain": 0, "totalCost": 5000}})
+        self.assertEqual(zero["total_gain"], 0.0)  # E*TRADE's own figure wins
+        for held in ({"lots": [unknown]}, {"lots": [], "date_acquired": unknown["acquired"]}):
+            row = {"symbol": "AAA", "quantity": 10.0, "price": 100.0, "market_value": 1000.0} | held
+            results = [{"label": "B (…1111)", "tax_bucket": "taxable", "total_value": 1000.0,
+                        "holdings": [row]}]
+            holdings, _ = briefing.consolidate(results, 1000.0)
+            table = briefing.format_holdings_table(holdings, results, AS_OF)
+            self.assertIn("gain unknown on $1,000 of value", table)
+            self.assertNotIn("≈ $0", table)
+            self.assertIn("| — | ST |", briefing.format_focus_lots(results, ["AAA"], AS_OF))
+
     def test_mixed_lots_split_value_and_gain(self):
         holding = {"market_value": 300.0, "total_gain": 120.0, "lots": [
             {"qty": 1, "market_value": 100.0, "total_gain": 60.0, "term_code": 1,

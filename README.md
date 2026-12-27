@@ -71,10 +71,10 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Section | Content |
 |---------|---------|
 | Header | Date, a note on which earlier packet it compares with, and one totals line: E\*TRADE total, cash, direct AI/semi weight and status, broad AI-cycle weight, top-5 weight. |
-| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A lot alert with 3 or fewer days left is marked `NEW` again, with the days left. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. |
+| Act today | Alerts the script computed. Each is marked `NEW` or `ongoing since <date>`. A lot alert with 3 or fewer days left is marked `NEW` again, with the days left. A new alert that might lead to a sale adds one line with the first three lots or accounts to sell, with tax as a share of proceeds. The line names each ticker when the alert covers more than one. |
 | Ongoing | Conditions you already know about: a single name above the soft limit, or the direct sleeve above its no-add level. |
 | Breakdowns and recoveries (info only) | Holdings whose Band + BX status is a breakdown or a recovery. A change is `NEW` for one day, then holdings with the same status share one `ongoing` line. |
-| Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, the day's price change, and distance from the 52-week high. A dash means the quote is missing or more than four days old. |
+| Holdings | One table: weight, value, P/L, where it's held, taxable gain by term, the day's price change, and distance from the 52-week high. A dash means the quote is missing or more than four days old. `gain unknown` means E\*TRADE gave neither the gain nor the cost. |
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
 | Watchlist in a buy zone | Watchlist names in the buy zone, with their 52-week high and low and the P/E. See [Watch for buy zones](#watch-for-buy-zones). |
@@ -113,7 +113,7 @@ E\*TRADE access tokens expire at midnight US Eastern. If E\*TRADE rejects tokens
 .\daily.cmd
 ```
 
-If authorization or the build fails, the launcher stops. A failed run leaves the clipboard unchanged, so don't send its existing contents as a new packet.
+If authorization or the build fails, the launcher stops. A failed run leaves the clipboard unchanged, so don't send its existing contents as a new packet. If only the copy fails, the message names the file to copy from.
 
 ## Troubleshooting
 
@@ -137,7 +137,7 @@ After you pull, read [CHANGELOG.md](CHANGELOG.md) for what changed. Then run `.\
 |---------|--------|
 | `daily.cmd --instructions` | Runs `build_briefing_prompt.py --instructions`. Writes `prompts/channel_instructions.md` and copies it. |
 | `daily.cmd` | Saves refreshed tokens to `.env` when needed, then runs `build_briefing_prompt.py` and copies the packet. |
-| `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. |
+| `daily.cmd --full` | Same as `daily.cmd`, but copies the instructions, a `---` line, and the packet. Also writes `prompts/channel_instructions.md`. |
 | `build_briefing_prompt.py` | Writes `prompts/daily_packet_<date>.md` and `daily_packet_latest.md`, `briefings/weights_*.json` (prices and weights), `briefings/observations_*.json` (quantities and lots), and `briefings/alert_state.json` (alert and buy-zone first-seen dates), and `prompts/band_bx_state.json` (Band + BX colors, statuses, and sector names). |
 | `get_portfolio.py` | Full per-account dump with cost, P/L, and ST or LT status, to the clipboard and `briefings/portfolio_YYYY-MM-DD.txt`. For diagnostics. Don't paste it into the model. |
 
@@ -185,7 +185,7 @@ To give the model context that E\*TRADE can't supply, copy `portfolio_context.ex
 - `research` holds one dated record per held name or recurring candidate.
 - `watchlist` holds the names the packet checks for a buy zone. See [Watch for buy zones](#watch-for-buy-zones). It feeds only the packet.
 
-A blank owner profile reads as "not supplied". Run `.\daily.cmd --instructions` after you edit the file.
+A blank owner profile reads as "not supplied". Run `.\daily.cmd --instructions` after you edit the file. If the file isn't valid JSON, the build stops before it fetches the portfolio and says so.
 
 ## Watch for buy zones
 
@@ -298,7 +298,7 @@ A malformed response, a missing or mismatched lot, an account that doesn't recon
 
 The scripts retry only network errors, throttling (HTTP 429), and server errors (5xx). An expired token (HTTP 401) stops the run with a message to re-authorize.
 
-For diagnostics only, `--allow-partial` makes `get_portfolio.py` or `build_briefing_prompt.py` produce a clearly marked incomplete result. Don't size trades from partial output.
+For diagnostics only, `--allow-partial` makes `get_portfolio.py` or `build_briefing_prompt.py` produce a clearly marked incomplete result. Don't size trades from partial output. An incomplete packet names the accounts that failed and skips the position-change check. The build saves it only as `prompts/daily_packet_partial_<date>.md`, so the next packet doesn't compare with it.
 
 Holding periods come from each lot's acquired date. E\*TRADE doesn't document the lot `termCode` field, so the scripts use it only when the date is missing, and the lot table flags any disagreement. Option positions stay separate from their underlying stock and show at market value. The scripts don't compute option delta exposure.
 

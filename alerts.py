@@ -124,7 +124,6 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
     rules = policy.trim_rules
     soon = policy.lt_soon_days
     alerts: list[Alert] = []
-    soon_lots: set[tuple[str, str, str]] = set()
     losses: dict[tuple[str, str], list[tuple[str, float]]] = {}
     for tail, symbol, lot in _taxable_lots(results):
         gain = lot.get("total_gain")
@@ -133,11 +132,11 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
         lot_date = _lot_date(lot)
         days = days_to_long_term(lot, as_of)
         is_soon = days is not None and days <= soon
+        loss_soon = is_soon and gain <= policy.harvest_loss_dollars
         where = f"{symbol} lot {lot_date} in {tail}"
         if is_soon:
             lt_date = long_term_date(lot["acquired"]).date().isoformat()
-            if gain <= policy.harvest_loss_dollars:
-                soon_lots.add((tail, symbol, lot_date))
+            if loss_soon:
                 alerts.append(Alert(
                     f"loss_lt_soon:{tail}:{symbol}:{lot_date}", "loss_lt_soon", symbol,
                     f"{where} has a {fmt_signed_money(gain)} unrealized loss and turns "
@@ -157,7 +156,7 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
                     f"{saving}",
                     days_left=days,
                 ))
-        if gain < 0:
+        if gain < 0 and not loss_soon:  # a lot alerted above isn't counted again
             losses.setdefault((tail, symbol), []).append((lot_date, gain))
 
     today = as_of.date()
@@ -169,9 +168,8 @@ def _lot_alerts(results, as_of: datetime) -> list[Alert]:
         else:
             deadline = "Today is the last trading day"
         for (tail, symbol), rows in sorted(losses.items()):
-            rows = [row for row in rows if (tail, symbol, row[0]) not in soon_lots]
             total = sum(gain for _date, gain in rows)
-            if rows and total <= policy.harvest_loss_dollars:
+            if total <= policy.harvest_loss_dollars:
                 lots = ", ".join(f"{d} {fmt_signed_money(g)}" for d, g in sorted(rows))
                 alerts.append(Alert(
                     f"year_end_harvest:{tail}:{symbol}:{as_of.year}", "year_end_harvest",
@@ -293,10 +291,12 @@ def _drawdown(history) -> list[Alert]:
     )]
 
 
-def _position_changes(today_obs, prior_obs) -> list[Alert]:
+def _position_changes(today_obs, prior_obs, as_of: datetime) -> list[Alert]:
+    # The date in the key makes a second change on a later day NEW again.
+    day = as_of.date().isoformat()
     return [
         Alert(
-            f"position:{event['account']}:{event['symbol']}:{event['change']}",
+            f"position:{event['account']}:{event['symbol']}:{event['change']}:{day}",
             "position_change", event["symbol"],
             f"{event['symbol']} in {event['account']}: {event['detail']}. Possibly a trade, "
             "transfer or split; the data doesn't say which.",
@@ -323,7 +323,7 @@ def compute_alerts(
     alerts, conditions = _concentration(holdings, history, accepted)
     alerts += _big_moves(holdings, history, prior_snap, as_of, quotes or {})
     alerts += _drawdown(history)
-    alerts += _position_changes(today_obs, prior_obs)
+    alerts += _position_changes(today_obs, prior_obs, as_of)
     alerts += _lot_alerts(results, as_of)
 
     return AlertSet(
@@ -339,8 +339,11 @@ def sell_legs(alert: Alert, results, as_of: datetime, limit: int = 3) -> list[Le
     return candidate_legs(results, alert.symbols or (alert.symbol,), as_of, rules)[:limit]
 
 
-def format_sell_line(legs: list[Leg]) -> str:
-    """One indented line: the cheapest shares to sell first, with tax as a share of proceeds."""
+def format_sell_line(legs: list[Leg], name_symbols: bool = False) -> str:
+    """One indented line: the cheapest shares to sell first, with tax as a share of proceeds.
+
+    ``name_symbols`` adds each ticker, for an alert that covers more than one.
+    """
     if not legs:
         return ""
     parts = []
@@ -354,6 +357,8 @@ def format_sell_line(legs: list[Leg]) -> str:
         else:
             where = f"{'IRA' if leg.tax_bucket == 'traditional' else 'Roth'} {leg.account}"
             tax = "no tax"
+        if name_symbols:
+            where = f"{leg.symbol} {where}"
         parts.append(f"{where}, {fmt_qty(leg.quantity)} sh, {tax}")
     return "  Cheapest shares to sell first: " + "; ".join(parts) + "."
 

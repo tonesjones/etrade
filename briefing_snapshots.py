@@ -37,6 +37,28 @@ def _lot_identity(row: dict) -> list[tuple]:
     ]
 
 
+def _positions_by_key(snap: dict) -> dict[tuple[str, str], dict]:
+    """One row per account and symbol. Rows for the same pair are added together."""
+    merged: dict[tuple[str, str], dict] = {}
+    for row in snap.get("positions") or []:
+        key = _position_key(row)
+        if key not in merged:
+            merged[key] = row
+            continue
+        first = merged[key]
+        merged[key] = first | {
+            "quantity": (first.get("quantity") or 0.0) + (row.get("quantity") or 0.0),
+            "lots": sorted(
+                [*(first.get("lots") or []), *(row.get("lots") or [])], key=_lot_order
+            ),
+        }
+    return merged
+
+
+def _lot_order(lot: dict) -> tuple:
+    return lot.get("acquired") or "", lot.get("quantity") or 0.0, lot.get("total_cost") or 0.0
+
+
 def _sized_snapshot_symbols(today: dict, prior: dict, rows_key: str) -> set[str]:
     symbols = set()
     for snap in (prior, today):
@@ -55,8 +77,8 @@ def _sized_snapshot_symbols(today: dict, prior: dict, rows_key: str) -> set[str]
 def _changed_observation_symbols(today: dict, prior: dict | None) -> set[str]:
     if not prior:
         return set()
-    previous = {_position_key(row): row for row in prior.get("positions") or []}
-    current = {_position_key(row): row for row in today.get("positions") or []}
+    previous = _positions_by_key(prior)
+    current = _positions_by_key(today)
     changed = set()
     for key in set(previous) | set(current):
         old = previous.get(key)
@@ -149,13 +171,7 @@ def observation_snapshot_dict(results, as_of: datetime) -> dict:
                         "total_cost": lot.get("total_cost") or 0.0,
                     }
                 )
-            lots.sort(
-                key=lambda lot: (
-                    lot.get("acquired") or "",
-                    lot.get("quantity") or 0.0,
-                    lot.get("total_cost") or 0.0,
-                )
-            )
+            lots.sort(key=_lot_order)
             positions.append(
                 {
                     "account_ref": account_ref,
@@ -228,8 +244,8 @@ def observed_changes(today: dict, prior: dict | None) -> list[dict]:
     if not prior:
         return []
     sized = _changed_observation_symbols(today, prior)
-    previous = {_position_key(row): row for row in prior.get("positions") or []}
-    current = {_position_key(row): row for row in today.get("positions") or []}
+    previous = _positions_by_key(prior)
+    current = _positions_by_key(today)
     events = []
     for key in sorted(set(previous) | set(current)):
         old = previous.get(key)
