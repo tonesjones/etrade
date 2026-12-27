@@ -134,8 +134,6 @@ def save_weights_snapshot(snap: dict, as_of: datetime, briefings_dir: Path) -> P
 
 def _account_ref(result: dict) -> str:
     """Stable non-secret account reference for local snapshot comparisons."""
-    if result.get("account_ref"):
-        return str(result["account_ref"])
     key = str(result.get("account_id_key") or result.get("label") or "unknown")
     return sha256(key.encode("utf-8")).hexdigest()[:12]
 

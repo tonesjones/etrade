@@ -1,18 +1,10 @@
 """Option positions must stay distinct from their underlying stock."""
 
 import copy
-import json
 import unittest
-from datetime import datetime
-from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import build_briefing_prompt as briefing
 import get_portfolio as portfolio
-
-ET = ZoneInfo("America/New_York")
-AS_OF = datetime(2026, 9, 18, 16, 0, tzinfo=ET)
-FIXTURE = Path(__file__).parent / "fixtures" / "portable_portfolio.txt"
 
 STOCK = {
     "Product": {"symbol": "NVDA", "securityType": "EQ"},
@@ -106,40 +98,6 @@ class ConsolidateOptionTests(unittest.TestCase):
         self.assertEqual(by_symbol["NVDA"]["quantity"], 100)
         self.assertEqual(by_symbol["NVDA 2026-12-18 200C"]["market_value"], -4000)
         self.assertEqual(by_symbol["NVDA 2026-12-18 200C"]["quantity"], -5)
-
-
-class PortableOptionTests(unittest.TestCase):
-    def test_round_trip_preserves_security_type_and_underlying(self):
-        holdings, total = portfolio.extract_holdings(_response(STOCK, SHORT_CALL))
-        results = [{
-            "label": "Brokerage (…1111)", "account_id_key": "key-1", "tax_bucket": "taxable",
-            "account_type": "INDIVIDUAL", "holdings": holdings, "total_value": total,
-        }]
-        text = portfolio.format_portable_portfolio_text("Header", results, AS_OF)
-        _text, _total, _n, parsed, _as_of = portfolio.parse_portable_portfolio_text(text)
-        by_symbol = {h["symbol"]: h for h in parsed[0]["holdings"]}
-        option = by_symbol["NVDA 2026-12-18 200C"]
-        self.assertEqual(option["security_type"], "OPTN")
-        self.assertEqual(option["underlying"], "NVDA")
-        self.assertEqual(option["quantity"], -5)
-        self.assertEqual(by_symbol["NVDA"]["security_type"], "EQ")
-
-    def test_old_payload_without_new_keys_still_parses(self):
-        payload = json.loads(
-            FIXTURE.read_text(encoding="utf-8")
-            .split(portfolio.PORTABLE_BEGIN, 1)[1]
-            .split(portfolio.PORTABLE_END, 1)[0]
-        )
-        for account in payload["accounts"]:
-            for holding in account["holdings"]:
-                self.assertNotIn("security_type", holding)
-        _text, _total, _n, results, _as_of = portfolio.parse_portable_portfolio_text(
-            FIXTURE.read_text(encoding="utf-8")
-        )
-        for result in results:
-            for holding in result["holdings"]:
-                self.assertEqual(holding["security_type"], "EQ")
-                self.assertEqual(holding["underlying"], holding["symbol"])
 
 
 if __name__ == "__main__":

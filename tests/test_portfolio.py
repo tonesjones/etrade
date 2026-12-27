@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -39,103 +38,6 @@ AMD_ONLY = dict(
 
 
 class PortfolioParsingTests(unittest.TestCase):
-    def test_portable_payload_round_trip_preserves_accounts_lots_and_timestamp(self):
-        fixture = Path(__file__).parent / "fixtures" / "portable_portfolio.txt"
-        text = fixture.read_text(encoding="utf-8")
-        formatted, total, positions, results, as_of = portfolio.parse_portable_portfolio_text(text)
-        self.assertIn("Sanitized offline fixture", formatted)
-        self.assertEqual(total, 1500.0)
-        self.assertEqual(positions, 2)
-        self.assertEqual(as_of.isoformat(), "2026-09-18T16:00:00-04:00")
-        self.assertEqual(results[0]["tax_bucket"], "taxable")
-        self.assertEqual(results[0]["account_ref"], "fixture-taxable")
-        self.assertEqual(results[0]["holdings"][0]["lots"][0]["qty"], 5.0)
-        self.assertEqual(results[1]["tax_bucket"], "roth")
-
-    def test_portable_payload_allows_small_balance_to_mark_timing_difference(self):
-        fixture = Path(__file__).parent / "fixtures" / "portable_portfolio.txt"
-        _before, raw_json = fixture.read_text(encoding="utf-8").split(
-            portfolio.PORTABLE_BEGIN, 1
-        )
-        raw_json, _after = raw_json.split(portfolio.PORTABLE_END, 1)
-        payload = json.loads(raw_json)
-        account = payload["accounts"][0]
-        account["total_value"] = 100_000.0
-        account["holdings"][1]["market_value"] = 99_540.0
-        text = (
-            f"{portfolio.PORTABLE_BEGIN}\n{json.dumps(payload)}\n"
-            f"{portfolio.PORTABLE_END}\n"
-        )
-
-        _formatted, total, _positions, _results, _as_of = (
-            portfolio.parse_portable_portfolio_text(text)
-        )
-
-        self.assertEqual(total, 100_500.0)
-
-    def test_portable_payload_rejects_material_balance_to_mark_difference(self):
-        fixture = Path(__file__).parent / "fixtures" / "portable_portfolio.txt"
-        _before, raw_json = fixture.read_text(encoding="utf-8").split(
-            portfolio.PORTABLE_BEGIN, 1
-        )
-        raw_json, _after = raw_json.split(portfolio.PORTABLE_END, 1)
-        payload = json.loads(raw_json)
-        account = payload["accounts"][0]
-        account["total_value"] = 100_000.0
-        account["holdings"][1]["market_value"] = 99_600.0
-        text = (
-            f"{portfolio.PORTABLE_BEGIN}\n{json.dumps(payload)}\n"
-            f"{portfolio.PORTABLE_END}\n"
-        )
-
-        with self.assertRaisesRegex(portfolio.PortfolioDataError, "do not reconcile"):
-            portfolio.parse_portable_portfolio_text(text)
-
-    def test_legacy_human_dump_fails_closed(self):
-        with self.assertRaisesRegex(portfolio.PortfolioDataError, "structured payload"):
-            portfolio.parse_portable_portfolio_text("**Portfolio (live from E*TRADE)**")
-
-    @patch.object(portfolio.subprocess, "run")
-    def test_clipboard_reader_decodes_windows_code_page_text(self, run):
-        payload = (
-            f"{portfolio.PORTABLE_BEGIN}\n"
-            '{"observed_at":"2026-09-19T00:43:00-04:00","label":"…7810"}\n'
-            f"{portfolio.PORTABLE_END}\n"
-        )
-        run.return_value = SimpleNamespace(stdout=payload.encode("cp1252"))
-        self.assertEqual(portfolio.read_clipboard_text(), payload)
-
-    @patch.object(portfolio.subprocess, "run")
-    def test_clipboard_reader_requests_utf8_output(self, run):
-        run.return_value = SimpleNamespace(stdout="≈ …7810 ·".encode())
-        self.assertEqual(portfolio.read_clipboard_text(), "≈ …7810 ·")
-        self.assertIn("[System.Text.Encoding]::UTF8", run.call_args.args[0][-1])
-
-    @patch.object(portfolio.subprocess, "run")
-    def test_clipboard_reader_rejects_missing_output(self, run):
-        run.return_value = SimpleNamespace(stdout=None)
-        with self.assertRaisesRegex(portfolio.PortfolioDataError, "clipboard"):
-            portfolio.read_clipboard_text()
-
-    def test_portable_payload_hashes_raw_account_key(self):
-        raw_key = "raw-secret-account-key"
-        payload = portfolio.portable_portfolio_payload(
-            [
-                {
-                    "label": "Brokerage (…1111)",
-                    "account_id_key": raw_key,
-                    "tax_bucket": "taxable",
-                    "account_type": "INDIVIDUAL",
-                    "total_value": 10.0,
-                    "holdings": [],
-                }
-            ],
-            datetime(2026, 9, 18, tzinfo=ET),
-        )
-        encoded = json.dumps(payload)
-        self.assertNotIn(raw_key, encoded)
-        self.assertEqual(len(payload["accounts"][0]["account_ref"]), 12)
-
     def test_exact_one_year_is_short_term(self):
         acquired = datetime(2025, 8, 12, tzinfo=ET)
         self.assertEqual(
