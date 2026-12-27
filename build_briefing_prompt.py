@@ -153,17 +153,14 @@ def load_manual_holdings(path: Path = MANUAL_HOLDINGS_PATH) -> dict | None:
         except ValueError as exc:
             raise PortfolioDataError(f"Invalid manual stock-plan row: {line}") from exc
         lots.append({
-            "symbol": "SNPS",
             "acquired": cells[1],
             "benefit_type": cells[2],
             "shares": shares,
             "estimated_basis_per_share": basis,
-            "capital_gains_status": cells[5],
         })
     if not lots:
         raise PortfolioDataError(f"No SNPS lots found in {path}")
     return {
-        "source": str(path),
         "lots": lots,
         "total_shares": sum(lot["shares"] for lot in lots),
     }
@@ -197,29 +194,18 @@ def format_manual_supplement(
     quote: tuple[float, datetime] | None = None,
     quote_error: Exception | None = None,
     with_lots: bool = False,
-) -> tuple[str, dict]:
-    """Compact SNPS stock-plan lines (outside the API accounts) and the identity data.
+) -> str:
+    """Compact SNPS stock-plan lines (outside the API accounts).
 
     The lot table is added only when ``with_lots`` is set, which the build does when
     SNPS has an alert. Returns empty text when no manual file is configured.
     """
     if not manual:
-        return "", {"coverage": "missing", "lots": [], "price": None, "price_as_of": None}
-    identity = {
-        "coverage": "manual",
-        "lots": manual["lots"],
-        "total_shares": manual["total_shares"],
-        "price": None,
-        "price_as_of": None,
-        "quote_price": None,
-        "quote_timestamp": None,
-    }
+        return ""
     if _manual_is_api_covered(manual, results):
-        identity["coverage"] = "api"
         return (
             f"- The {fmt_qty(manual['total_shares'])} stock-plan SNPS shares are already "
-            "covered by an API holding with the same quantity, so they are not added again.",
-            identity,
+            "covered by an API holding with the same quantity, so they are not added again."
         )
 
     api_snps = [
@@ -230,14 +216,8 @@ def format_manual_supplement(
     ]
     price = float(api_snps[0]["price"]) if api_snps else None
     price_as_of = as_of if price is not None else None
-    quote_price = quote_timestamp = None
     if price is None and quote is not None:
-        quote_price, quote_timestamp = quote
-        if quote_price > 0 and isinstance(quote_timestamp, datetime):
-            price = float(quote_price)
-            price_as_of = quote_timestamp
-        else:
-            quote_price = quote_timestamp = None
+        price, price_as_of = quote
     lines = [
         f"- **{fmt_qty(manual['total_shares'])} SNPS** in {len(manual['lots'])} owner-maintained "
         "stock-plan lots, outside the API accounts. Estimated basis is unverified."
@@ -259,12 +239,6 @@ def format_manual_supplement(
         api_snps_value = sum(h.get("market_value") or 0.0 for h in api_snps)
         combined_total = api_total + manual_value
         combined_snps = api_snps_value + manual_value
-        identity.update({
-            "price": price,
-            "price_as_of": price_as_of.isoformat(),
-            "quote_price": quote_price,
-            "quote_timestamp": quote_timestamp.isoformat() if quote_timestamp else None,
-        })
         lines.append(
             f"- ${price:,.2f} at {price_as_of:%Y-%m-%d %H:%M %Z}: stock-plan value "
             f"{fmt_money(manual_value)}. Combined total {fmt_money(combined_total)}; combined "
@@ -281,13 +255,11 @@ def format_manual_supplement(
             f"${lot['estimated_basis_per_share']:,.2f} unverified |"
             for lot in manual["lots"]
         )
-    return "\n".join(lines), identity
+    return "\n".join(lines)
 
 
 def format_owner_profile(context: dict) -> str:
-    profile = context.get("owner_profile")
-    if not isinstance(profile, dict):
-        return "_Not supplied. Treat horizon, liquidity reserve, withdrawals, tax rate, external balance sheet, and hard limits as UNKNOWN._"
+    profile = context["owner_profile"]
     fields = [
         ("Horizon", "horizon"),
         ("Liquidity reserve", "liquidity_reserve"),
@@ -307,9 +279,7 @@ def format_owner_profile(context: dict) -> str:
 
 
 def format_research_records(context: dict) -> str:
-    records = context.get("research")
-    if not isinstance(records, dict) or not records:
-        return "_No maintained research records supplied. Do not label a holding KEEP because its thesis is presumed intact._"
+    records = context["research"]
     rows = []
     for ticker, record in sorted(records.items()):
         if not isinstance(record, dict):
@@ -365,68 +335,32 @@ def consolidate(results, grand_total: float):
         lambda: {
             "market_value": 0.0,
             "price": 0.0,
-            "qty": 0.0,
             "total_cost": 0.0,
             "total_gain": 0.0,
-            "cost_known": False,
-            "gain_known": False,
             "cost_complete": True,
             "gain_complete": True,
-            "price_paid_num": 0.0,
-            "price_paid_den": 0.0,
-            "lots": [],
-            "tax_buckets": set(),
             "taxable_mv": 0.0,
             "ira_mv": 0.0,
             "roth_mv": 0.0,
         }
     )
-    accounts = []
     for r in results:
         if r.get("error"):
             continue
         bucket = r.get("tax_bucket") or "taxable"
-        accounts.append(
-            {
-                "label": r["label"],
-                "total": r["total_value"],
-                "tax_bucket": bucket,
-            }
-        )
         for h in r["holdings"]:
             s = h["symbol"]
             d = by_sym[s]
             d["market_value"] += h["market_value"]
             d["price"] = h["price"]
-            qty = h.get("quantity") or 0.0
-            d["qty"] += qty
             if h.get("total_cost"):
                 d["total_cost"] += h["total_cost"]
-                d["cost_known"] = True
             else:
                 d["cost_complete"] = False
             if h.get("total_gain") is not None:
                 d["total_gain"] += h["total_gain"]
-                d["gain_known"] = True
             else:
                 d["gain_complete"] = False
-            paid = h.get("price_paid")
-            if paid and qty:
-                d["price_paid_num"] += paid * qty
-                d["price_paid_den"] += qty
-            if h.get("lots"):
-                d["lots"].extend(h["lots"])
-            elif h.get("date_acquired"):
-                d["lots"].append(
-                    {
-                        "qty": qty,
-                        "total_cost": h.get("total_cost") or 0.0,
-                        "total_gain": h.get("total_gain") or 0.0,
-                        "market_value": h.get("market_value") or 0.0,
-                        "acquired": h["date_acquired"],
-                    }
-                )
-            d["tax_buckets"].add(bucket)
             if bucket == "taxable":
                 d["taxable_mv"] += h["market_value"]
             elif bucket == "roth":
@@ -438,14 +372,9 @@ def consolidate(results, grand_total: float):
     for sym, d in sorted(by_sym.items(), key=lambda x: -x[1]["market_value"]):
         mv = d["market_value"]
         w = (mv / grand_total * 100) if grand_total else 0
-        qty = d["qty"]
-        cost_complete = d["cost_known"] and d["cost_complete"]
-        gain_complete = d["gain_known"] and d["gain_complete"]
-        cps = (d["total_cost"] / qty) if qty and cost_complete else None
-        paid = d["price_paid_num"] / d["price_paid_den"] if d["price_paid_den"] else None
         tgp = (
             100.0 * d["total_gain"] / d["total_cost"]
-            if cost_complete and gain_complete and d["total_cost"]
+            if d["cost_complete"] and d["gain_complete"] and d["total_cost"]
             else None
         )
         holdings.append(
@@ -455,20 +384,14 @@ def consolidate(results, grand_total: float):
                 "weight": w,
                 "price": d["price"],
                 "alias": active_policy().aliases.get(sym),
-                "quantity": qty,
-                "cost_per_share": cps,
-                "price_paid": paid,
-                "total_cost": d["total_cost"] if cost_complete else None,
-                "total_gain": d["total_gain"] if gain_complete else None,
+                "total_gain": d["total_gain"] if d["gain_complete"] else None,
                 "total_gain_pct": tgp,
-                "lots": d["lots"],
-                "tax_buckets": d["tax_buckets"],
                 "taxable_mv": d["taxable_mv"],
                 "ira_mv": d["ira_mv"],
                 "roth_mv": d["roth_mv"],
             }
         )
-    return holdings, accounts
+    return holdings
 
 
 def taxable_gain_by_term(results, as_of: datetime) -> dict[str, dict[str, float]]:
@@ -615,11 +538,9 @@ def format_focus_lots(results, symbols, as_of: datetime) -> str:
     )
 
 
-def sleeve_stats(holdings: list[dict], symbols: tuple[str, ...], total: float):
-    members = [h for h in holdings if h["symbol"] in symbols]
-    mv = sum(h["market_value"] for h in members)
-    w = (mv / total * 100) if total else 0.0
-    return mv, w, [h["symbol"] for h in members]
+def sleeve_weight(holdings: list[dict], symbols: tuple[str, ...], total: float) -> float:
+    value = sum(h["market_value"] for h in holdings if h["symbol"] in symbols)
+    return (value / total * 100) if total else 0.0
 
 
 def top5_noncash_weight(values: dict[str, float], total: float) -> float:
@@ -775,10 +696,8 @@ def format_market(quotes: dict[str, Quote], problems, history, as_of: datetime) 
 
 def build_briefing(
     holdings: list[dict],
-    accounts: list[dict],
     grand_total: float,
     as_of: datetime,
-    portfolio_block: str,
     results=None,
     live_build: bool = False,
     quotes: dict[str, Quote] | None = None,
@@ -802,8 +721,8 @@ def build_briefing(
         except Exception as exc:
             quote_error = exc
 
-    cluster_mv, cluster_w, _ = sleeve_stats(holdings, policy.sleeves["direct_ai_semi"], grand_total)
-    _broad_mv, broad_w, _ = sleeve_stats(holdings, policy.sleeves["broad_ai_cycle"], grand_total)
+    cluster_w = sleeve_weight(holdings, policy.sleeves["direct_ai_semi"], grand_total)
+    broad_w = sleeve_weight(holdings, policy.sleeves["broad_ai_cycle"], grand_total)
     cash_mv = sum(h["market_value"] for h in holdings if is_cash_symbol(h["symbol"]))
     cash_w = (cash_mv / grand_total * 100) if grand_total else 0.0
     top5_w = top5_noncash_weight({h["symbol"]: h["market_value"] for h in holdings}, grand_total)
@@ -825,9 +744,9 @@ def build_briefing(
         },
         as_of,
     )
-    prior_snap, _prior_label = load_prior_snapshot(as_of, BRIEFINGS_DIR)
+    prior_snap = load_prior_snapshot(as_of, BRIEFINGS_DIR)
     today_observation = observation_snapshot_dict(results, as_of)
-    prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
+    prior_observation = load_prior_observation(as_of, BRIEFINGS_DIR)
     if failed:
         prior_observation = None  # a missing account would look like sold positions
     context = load_portfolio_context()
@@ -915,7 +834,7 @@ def build_briefing(
     )
     lot_symbols = sorted(found.symbols_needing_lots())
     lots_table = format_focus_lots(results, lot_symbols, as_of) if lot_symbols else ""
-    stock_plan, _identity = format_manual_supplement(
+    stock_plan = format_manual_supplement(
         manual, results, grand_total, as_of, quote=quote, quote_error=quote_error,
         with_lots=any(alert.symbol == "SNPS" for alert in found.alerts),
     )
@@ -974,20 +893,6 @@ def build_briefing(
         band_state=band_state,
         incomplete=bool(failed),
     )
-
-
-def build_packet(
-    holdings: list[dict],
-    accounts: list[dict],
-    grand_total: float,
-    as_of: datetime,
-    portfolio_block: str,
-    results=None,
-) -> str:
-    """Packet text only, for callers that don't need the snapshots."""
-    return build_briefing(
-        holdings, accounts, grand_total, as_of, portfolio_block, results=results
-    ).packet
 
 
 def save_briefing_result(
@@ -1083,10 +988,9 @@ def _run(args) -> int:
     formatted, grand_total, npos, results, as_of = fetch_portfolio_block(
         verbose=True, allow_partial=args.allow_partial
     )
-    holdings, accounts = consolidate(results, grand_total)
+    holdings = consolidate(results, grand_total)
     result = build_briefing(
-        holdings, accounts, grand_total, as_of, formatted, results=results,
-        live_build=True,
+        holdings, grand_total, as_of, results=results, live_build=True
     )
     dated, latest = save_briefing_result(result, formatted, as_of)
 

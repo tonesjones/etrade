@@ -254,25 +254,14 @@ class BriefingPolicyTests(unittest.TestCase):
                 patch.object(briefing, "SETUP_LOTS_PATH", Path(directory) / "lots.json"),
                 patch.object(briefing, "load_manual_holdings", return_value=None),
             ):
-                packet = briefing.build_packet(
-                    holdings,
-                    [
-                        {"label": "Brokerage (…7810)", "total": 100_000.0, "tax_bucket": "taxable"},
-                        {"label": "Empty (…9627)", "total": 0.0, "tax_bucket": "taxable"},
-                    ],
-                    100_000.0,
-                    as_of,
-                    "**Portfolio (live from E*TRADE – should not be pasted)**",
-                    results=[],
-                )
+                packet = briefing.build_briefing(holdings, 100_000.0, as_of, results=[]).packet
         instructions = briefing.render_instructions({})
         self.assertIn(f"toward **{active_policy().risk_off_glide_pct:g}%**", instructions)
         self.assertIn(f"**{active_policy().cluster_do_not_increase_pct:g}%**", instructions)
         for symbol in active_policy().sleeves["direct_ai_semi"]:
             self.assertIn(symbol, instructions)
-        # The raw per-account dump and empty accounts must not leak into the packet.
+        # The raw per-account dump must not reach the packet.
         self.assertNotIn("Portfolio (live from E*TRADE", packet)
-        self.assertNotIn("9627", packet)
 
     def test_consolidate_hides_gain_pct_when_any_gain_is_unknown(self):
         results = [
@@ -307,7 +296,7 @@ class BriefingPolicyTests(unittest.TestCase):
                 ],
             },
         ]
-        holdings, _accounts = briefing.consolidate(results, 400.0)
+        holdings = briefing.consolidate(results, 400.0)
         self.assertIsNone(holdings[0]["total_gain"])
         self.assertIsNone(holdings[0]["total_gain_pct"])
 
@@ -371,7 +360,7 @@ class BriefingPolicyTests(unittest.TestCase):
     def test_holdings_table_splits_taxable_gain_by_term_and_ignores_ira(self):
         as_of = datetime(2026, 9, 18, tzinfo=ET)
         results = self._amd_two_lot_results()
-        holdings, _ = briefing.consolidate(results, 25_000.0)
+        holdings = briefing.consolidate(results, 25_000.0)
         table = briefing.format_holdings_table(holdings, results, as_of)
         row = next(line for line in table.splitlines() if line.startswith("| AMD"))
         self.assertIn("taxable $20,000 · IRA $5,000", row)

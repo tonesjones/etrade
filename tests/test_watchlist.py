@@ -33,11 +33,11 @@ class WatchlistTestCase(PacketTestCase):
             json.dumps({"watchlist": entries}), encoding="utf-8")
         quotes = stub_quotes(results) | {q.symbol: q for q in extra}
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         with patch.object(briefing, "fetch_quotes", return_value=(quotes, [])) as loader:
             self.loader = loader
             return briefing.build_briefing(
-                holdings, accounts, total, as_of, "block", results, live_build=True
+                holdings, total, as_of, results, live_build=True
             )
 
     def section(self, packet):

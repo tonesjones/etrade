@@ -64,34 +64,32 @@ class ManualSupplementTests(unittest.TestCase):
         self.assertEqual(manual["total_shares"], 169)
 
         results = api_results(holding("SNPS", 10, 500), holding("CASH", 1000, 1))
-        text, identity = briefing.format_manual_supplement(manual, results, 6000, AS_OF)
+        text = briefing.format_manual_supplement(manual, results, 6000, AS_OF)
         self.assertIn("169", text)
         self.assertIn("$84,500", text)
         self.assertIn("$90,500", text)
         self.assertIn("98.9%", text)
         self.assertIn("unverified", text.lower())
-        self.assertEqual(identity["price"], 500)
-        self.assertEqual(identity["price_as_of"], AS_OF.isoformat())
+        self.assertIn("$500.00 at 2026-10-21 09:30 EDT", text)
         self.assertNotIn("| Acquired |", text)
-        with_lots, _ = briefing.format_manual_supplement(
+        with_lots = briefing.format_manual_supplement(
             manual, results, 6000, AS_OF, with_lots=True
         )
         self.assertIn("| 2023-09-15 | Restricted stock | 58 |", with_lots)
         self.assertLessEqual(len(text.splitlines()), 3)
-        self.assertEqual(briefing.format_manual_supplement(None, results, 6000, AS_OF)[0], "")
+        self.assertEqual(briefing.format_manual_supplement(None, results, 6000, AS_OF), "")
 
     def test_missing_current_price_marks_combined_exposure_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manual.md"
             path.write_text(manual_document(), encoding="utf-8")
             manual = briefing.load_manual_holdings(path)
-        text, identity = briefing.format_manual_supplement(
+        text = briefing.format_manual_supplement(
             manual, api_results(holding("CASH", 1000, 1)), 1000, AS_OF
         )
         self.assertIn("combined exposure incomplete", text.lower())
         self.assertIn("no current snps price", text.lower())
         self.assertNotIn("$472.59", text)
-        self.assertIsNone(identity["price"])
 
     def test_exact_api_coverage_prevents_double_counting(self):
         lots = [
@@ -105,11 +103,10 @@ class ManualSupplementTests(unittest.TestCase):
             path = Path(directory) / "manual.md"
             path.write_text(manual_document(), encoding="utf-8")
             manual = briefing.load_manual_holdings(path)
-        text, identity = briefing.format_manual_supplement(
+        text = briefing.format_manual_supplement(
             manual, api_results(holding("SNPS", 169, 500, lots)), 84_500, AS_OF
         )
         self.assertIn("already covered", text.lower())
-        self.assertEqual(identity["coverage"], "api")
         self.assertNotIn("$169,000", text)
 
     def test_market_quote_read_uses_market_client_and_retry(self):
@@ -183,7 +180,7 @@ class ManualSupplementTests(unittest.TestCase):
                  patch.object(briefing, "fetch_snps_quote", return_value=quote_result,
                               side_effect=quote_error) as fetch_quote:
                 result = briefing.build_briefing(
-                    holdings, [], 1000, AS_OF, "",
+                    holdings, 1000, AS_OF,
                     results=results or api_results(holding("CASH", 1000, 1)),
                     live_build=live_build,
                 )

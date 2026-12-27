@@ -92,10 +92,10 @@ class PacketTestCase(unittest.TestCase):
     def build(self, results=None, quotes=None, problems=(), as_of=AS_OF):
         results = results or synthetic_results()
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         quotes = stub_quotes(results) if quotes is None else quotes
         return briefing.build_briefing(
-            holdings, accounts, total, as_of, "block", results,
+            holdings, total, as_of, results,
             quotes=quotes, quote_problems=problems,
         )
 
@@ -187,10 +187,10 @@ class PacketBuildTests(PacketTestCase):
     def test_a_failed_live_fetch_is_one_market_line_and_the_build_continues(self):
         results = synthetic_results()
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         with patch.object(briefing, "fetch_quotes", return_value=({}, ["T01 to T20: HTTPError"])):
             packet = briefing.build_briefing(
-                holdings, accounts, total, AS_OF, "block", results, live_build=True
+                holdings, total, AS_OF, results, live_build=True
             ).packet
         self.assertIn("- Quotes unavailable: T01 to T20: HTTPError.", packet)
         self.assertIn("## Holdings", packet)
@@ -198,10 +198,10 @@ class PacketBuildTests(PacketTestCase):
     def test_a_live_build_fetches_one_set_of_quotes(self):
         results = synthetic_results()
         total = sum(r["total_value"] for r in results)
-        holdings, accounts = briefing.consolidate(results, total)
+        holdings = briefing.consolidate(results, total)
         quotes = stub_quotes(results)
         with patch.object(briefing, "fetch_quotes", return_value=(quotes, [])) as fetch:
-            briefing.build_briefing(holdings, accounts, total, AS_OF, "block", results,
+            briefing.build_briefing(holdings, total, AS_OF, results,
                                     live_build=True)
         fetch.assert_called_once()
         asked = set(fetch.call_args.args[0])
@@ -380,7 +380,7 @@ class CliModeTests(PacketTestCase):
         results = synthetic_results()
         results[1] = results[1] | {"holdings": [], "total_value": 0.0, "error": "HTTP 500"}
         with patch.object(briefing, "load_prior_observation", return_value=(
-                briefing.observation_snapshot_dict(synthetic_results(), AS_OF), "")):
+                briefing.observation_snapshot_dict(synthetic_results(), AS_OF))):
             text = self.run_main(["--allow-partial"], results)
         self.assertTrue(text.startswith("**INCOMPLETE DATA: do not size trades"))
         self.assertIn("Not loaded: Roth IRA (…2222).", text)

@@ -223,13 +223,13 @@ def _earlier_dated(paths, as_of: datetime) -> list[Path]:
 
 def load_prior_observation(
     as_of: datetime, briefings_dir: Path
-) -> tuple[dict | None, str]:
+) -> dict | None:
     for path in _earlier_dated(briefings_dir.glob("observations_20*.json"), as_of):
         try:
-            return json.loads(path.read_text(encoding="utf-8")), path.name
+            return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-    return None, ""
+    return None
 
 
 def observed_changes(today: dict, prior: dict | None) -> list[dict]:
@@ -274,10 +274,10 @@ def observed_changes(today: dict, prior: dict | None) -> list[dict]:
     return events
 
 
-def load_prior_snapshot(as_of: datetime, briefings_dir: Path) -> tuple[dict | None, str]:
+def load_prior_snapshot(as_of: datetime, briefings_dir: Path) -> dict | None:
     for path in _earlier_dated(briefings_dir.glob("weights_20*.json"), as_of):
         try:
-            return json.loads(path.read_text(encoding="utf-8")), path.name
+            return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-    return None, ""
+    return None
