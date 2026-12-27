@@ -20,8 +20,6 @@ No preview, place, cancel, or change-order calls exist in this repo.
 
 from __future__ import annotations
 
-import json
-import locale
 import logging
 import math
 import os
@@ -31,7 +29,6 @@ import sys
 import time
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -57,11 +54,8 @@ CASH_RESIDUAL_FLOOR = 1.0
 # Account balances and position marks arrive from separate E*TRADE responses.
 # Permit up to five basis points of mark-timing difference, but reject a
 # materially incomplete payload.
-PORTABLE_RECONCILIATION_TOLERANCE_PCT = 0.0005
+RECONCILIATION_TOLERANCE_PCT = 0.0005
 LOGGER = logging.getLogger(__name__)
-PORTABLE_BEGIN = "--- BEGIN ETRADE PORTFOLIO JSON ---"
-PORTABLE_END = "--- END ETRADE PORTFOLIO JSON ---"
-PORTABLE_SCHEMA_VERSION = 1
 PORTFOLIO_PAGE_SIZE = 50
 PORTFOLIO_MAX_PAGES = 100
 # Lot quantities may carry fractional-share rounding from E*TRADE.
@@ -89,81 +83,9 @@ class IncompletePortfolioError(PortfolioDataError):
     """One or more selected accounts could not be loaded completely."""
 
 
-def _portable_datetime(value):
-    return value.isoformat() if isinstance(value, datetime) else value
-
-
-def _portable_holding(holding: dict) -> dict:
-    keys = (
-        "symbol", "quantity", "price", "market_value", "price_paid",
-        "cost_per_share", "total_cost", "total_gain", "total_gain_pct",
-        "security_type", "underlying",
-    )
-    item = {key: holding.get(key) for key in keys}
-    item["date_acquired"] = _portable_datetime(holding.get("date_acquired"))
-    item["lots"] = [
-        {
-            "qty": lot.get("qty"),
-            "price": lot.get("price"),
-            "total_cost": lot.get("total_cost"),
-            "total_gain": lot.get("total_gain"),
-            "market_value": lot.get("market_value"),
-            "acquired": _portable_datetime(lot.get("acquired")),
-            "term_code": lot.get("term_code"),
-        }
-        for lot in holding.get("lots") or []
-    ]
-    return item
-
-
-def portable_portfolio_payload(results: list[dict], as_of: datetime) -> dict:
-    """Return a sanitized, exact payload for offline briefing generation."""
-    failures = [result for result in results if result.get("error")]
-    if failures:
-        raise IncompletePortfolioError(
-            "Portable portfolio payload requires complete account data."
-        )
-    accounts = []
-    for result in results:
-        stable_source = str(result.get("account_id_key") or result.get("label") or "")
-        accounts.append({
-            "label": result.get("label"),
-            "account_ref": sha256(stable_source.encode("utf-8")).hexdigest()[:12],
-            "tax_bucket": result.get("tax_bucket") or "taxable",
-            "account_type": result.get("account_type"),
-            "total_value": result.get("total_value"),
-            "holdings": [
-                _portable_holding(holding)
-                for holding in result.get("holdings") or []
-            ],
-        })
-    return {
-        "schema_version": PORTABLE_SCHEMA_VERSION,
-        "observed_at": as_of.isoformat(),
-        "accounts": accounts,
-    }
-
-
-def format_portable_portfolio_text(
-    formatted: str, results: list[dict], as_of: datetime
-) -> str:
-    payload = json.dumps(portable_portfolio_payload(results, as_of), indent=2)
-    return f"{formatted.rstrip()}\n\n{PORTABLE_BEGIN}\n{payload}\n{PORTABLE_END}\n"
-
-
-def _parse_portable_datetime(value, field: str) -> datetime | None:
-    if value in (None, ""):
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError as exc:
-        raise PortfolioDataError(f"Invalid {field} timestamp in pasted portfolio") from exc
-    return to_et(parsed)
-
-
-def portable_reconciliation_tolerance(account_total: float) -> float:
+def reconciliation_tolerance(account_total: float) -> float:
     """Return the largest acceptable account-mark timing difference in dollars."""
-    return max(CASH_RESIDUAL_FLOOR, account_total * PORTABLE_RECONCILIATION_TOLERANCE_PCT)
+    return max(CASH_RESIDUAL_FLOOR, account_total * RECONCILIATION_TOLERANCE_PCT)
 
 
 def reconcile_account(
@@ -176,7 +98,7 @@ def reconcile_account(
     """
     position_total = sum(h["market_value"] for h in holdings)
     difference = position_total - total_value
-    tolerance = portable_reconciliation_tolerance(total_value)
+    tolerance = reconciliation_tolerance(total_value)
     if abs(difference) > tolerance:
         raise PortfolioDataError(
             f"{source} positions do not reconcile with account total for "
@@ -199,142 +121,6 @@ def check_lot_quantities(label: str, holdings: list[dict]) -> None:
         raise PortfolioDataError(
             f"Tax lots do not match position quantity for {label}: " + "; ".join(problems)
         )
-
-
-def parse_portable_portfolio_text(text: str):
-    """Parse a versioned clipboard payload without contacting E*TRADE."""
-    if PORTABLE_BEGIN not in text or PORTABLE_END not in text:
-        raise PortfolioDataError(
-            "Pasted portfolio is missing the structured payload. Re-run "
-            "get_portfolio.py with the current version and paste its clipboard output."
-        )
-    before, remainder = text.split(PORTABLE_BEGIN, 1)
-    raw_json, _after = remainder.split(PORTABLE_END, 1)
-    try:
-        payload = json.loads(raw_json)
-    except json.JSONDecodeError as exc:
-        raise PortfolioDataError("Pasted portfolio JSON is malformed") from exc
-    if payload.get("schema_version") != PORTABLE_SCHEMA_VERSION:
-        raise PortfolioDataError("Unsupported pasted portfolio schema")
-    as_of = _parse_portable_datetime(payload.get("observed_at"), "observed_at")
-    if as_of is None:
-        raise PortfolioDataError("Pasted portfolio is missing observed_at")
-    raw_accounts = payload.get("accounts")
-    if not isinstance(raw_accounts, list) or not raw_accounts:
-        raise PortfolioDataError("Pasted portfolio has no accounts")
-
-    results = []
-    for account in raw_accounts:
-        if not isinstance(account, dict):
-            raise PortfolioDataError("Pasted portfolio account is malformed")
-        label = str(account.get("label") or "").strip()
-        account_ref = str(account.get("account_ref") or "").strip()
-        tax_bucket = account.get("tax_bucket") or "taxable"
-        total_value = _as_float(account.get("total_value"), default=None)
-        if not label or not account_ref or total_value is None or total_value < 0:
-            raise PortfolioDataError("Pasted portfolio account metadata is incomplete")
-        if tax_bucket not in {"taxable", "traditional", "roth"}:
-            raise PortfolioDataError("Pasted portfolio has an invalid tax bucket")
-        raw_holdings = account.get("holdings")
-        if not isinstance(raw_holdings, list):
-            raise PortfolioDataError("Pasted portfolio holdings are malformed")
-        holdings = []
-        for raw_holding in raw_holdings:
-            if not isinstance(raw_holding, dict):
-                raise PortfolioDataError("Pasted portfolio holding is malformed")
-            symbol = str(raw_holding.get("symbol") or "").upper().strip()
-            quantity = _as_float(raw_holding.get("quantity"), default=None)
-            price = _as_float(raw_holding.get("price"), default=None)
-            market_value = _as_float(raw_holding.get("market_value"), default=None)
-            if not symbol or quantity is None or price is None or market_value is None:
-                raise PortfolioDataError("Pasted portfolio holding metadata is incomplete")
-            lots = []
-            for raw_lot in raw_holding.get("lots") or []:
-                if not isinstance(raw_lot, dict):
-                    raise PortfolioDataError("Pasted portfolio lot is malformed")
-                lot_qty = _as_float(raw_lot.get("qty"), default=None)
-                if lot_qty is None or lot_qty <= 0:
-                    raise PortfolioDataError("Pasted portfolio lot quantity is invalid")
-                lots.append({
-                    "qty": lot_qty,
-                    "price": _as_float(raw_lot.get("price"), default=None),
-                    "total_cost": _as_float(raw_lot.get("total_cost"), 0.0) or 0.0,
-                    "total_gain": _as_float(raw_lot.get("total_gain"), 0.0) or 0.0,
-                    "market_value": _as_float(raw_lot.get("market_value"), 0.0) or 0.0,
-                    "acquired": _parse_portable_datetime(raw_lot.get("acquired"), "lot acquired"),
-                    "term_code": (
-                        int(raw_lot["term_code"])
-                        if raw_lot.get("term_code") is not None
-                        else None
-                    ),
-                })
-            holdings.append({
-                "symbol": symbol,
-                "security_type": str(raw_holding.get("security_type") or "EQ").upper(),
-                "underlying": str(raw_holding.get("underlying") or symbol).upper().strip(),
-                "quantity": quantity,
-                "price": price,
-                "market_value": market_value,
-                "price_paid": _as_float(raw_holding.get("price_paid"), default=None),
-                "cost_per_share": _as_float(raw_holding.get("cost_per_share"), default=None),
-                "total_cost": _as_float(raw_holding.get("total_cost"), default=None),
-                "total_gain": _as_float(raw_holding.get("total_gain"), default=None),
-                "total_gain_pct": _as_float(raw_holding.get("total_gain_pct"), default=None),
-                "date_acquired": _parse_portable_datetime(
-                    raw_holding.get("date_acquired"), "holding acquired"
-                ),
-                "position_id": None,
-                "lots_details": None,
-                "lots": lots,
-            })
-        check_lot_quantities(label, holdings)
-        reconcile_account(label, holdings, total_value, source="Pasted portfolio")
-        results.append({
-            "label": label,
-            "holdings": holdings,
-            "total_value": total_value,
-            "account_id_key": None,
-            "account_ref": account_ref,
-            "tax_bucket": tax_bucket,
-            "account_type": account.get("account_type"),
-        })
-
-    formatted, grand_total, total_positions = format_all_for_briefing(results, as_of)
-    supplied_total = sum(result["total_value"] for result in results)
-    if abs(grand_total - supplied_total) > 0.01:
-        raise PortfolioDataError("Pasted portfolio account totals do not reconcile")
-    reusable_text = text.strip() if before.strip() else format_portable_portfolio_text(
-        formatted, results, as_of
-    ).strip()
-    return reusable_text, grand_total, total_positions, results, as_of
-
-
-def read_clipboard_text() -> str:
-    """Read the Windows clipboard as text."""
-    completed = subprocess.run(
-        [
-            "powershell", "-NoProfile", "-Command",
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    raw = completed.stdout
-    if not raw:
-        raise PortfolioDataError("clipboard returned no text")
-    if isinstance(raw, str):
-        return raw
-
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
-
-    encodings = ["utf-8-sig", "utf-8", locale.getpreferredencoding(False), "cp1252", "cp437"]
-    for encoding in dict.fromkeys(encodings):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    raise PortfolioDataError("Could not decode clipboard text")
 
 
 def _first(d, *keys, default=None):
@@ -1578,11 +1364,10 @@ def main(argv=None) -> int:
         print(formatted)
         print(f"\nSaved incomplete report: {path}")
         print("Complete portfolio_latest.txt retained; clipboard not updated.")
-        print("Partial report is for inspection only; offline briefing requires complete data.")
+        print("Partial report is for inspection only.")
         return 0
-    portable = format_portable_portfolio_text(formatted, _results, as_of)
-    path = save_portfolio_block(portable, as_of=as_of)
-    clipped = copy_to_clipboard(portable)
+    path = save_portfolio_block(formatted, as_of=as_of)
+    clipped = copy_to_clipboard(formatted)
 
     print()
     print(formatted)
@@ -1590,7 +1375,7 @@ def main(argv=None) -> int:
     print(f"Positions found: {total_positions} | Grand total: USD {grand_total:,.0f}")
     print(f"Saved: {path}")
     if clipped:
-        print("Clipboard: portable portfolio copied — use it for offline briefing generation")
+        print("Clipboard: dump copied")
     else:
         print(f"Clipboard: could not copy automatically; the dump is saved at {path}")
     print("-" * 50)

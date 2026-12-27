@@ -130,6 +130,11 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(portfolio.PortfolioDataError, "do not reconcile"):
             portfolio.reconcile_account("Acct", holdings, 100_000.0, source="Live portfolio")
 
+    def test_a_difference_just_over_the_limit_fails(self):
+        holdings = [{"symbol": "A", "market_value": 99_940.0}]  # the limit is $50
+        with self.assertRaisesRegex(portfolio.PortfolioDataError, "do not reconcile"):
+            portfolio.reconcile_account("Acct", holdings, 100_000.0, source="Live portfolio")
+
     def test_small_timing_difference_passes(self):
         holdings = [{"symbol": "A", "market_value": 99_960.0}]
         portfolio.reconcile_account("Acct", holdings, 100_000.0, source="Live portfolio")
