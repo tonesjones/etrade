@@ -1,3 +1,5 @@
+{incomplete_note}
+
 **Daily packet, {as_of_str} {as_of_tz}.** Follow the standing instructions in this channel. {coverage_note}
 
 {totals_line}

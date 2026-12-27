@@ -46,7 +46,6 @@ from portfolio_policy import active_policy, load_policy, set_active_policy
 _ALLOWED_PYETRADE_TYPES = (pyetrade.ETradeAccounts,)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-load_dotenv(PROJECT_ROOT / ".env")
 
 # E*TRADE's calendar (token expiry, ST/LT dates, daily snapshots) is US Eastern.
 # tzdata is a declared dependency, so a missing zone is an install error, not a
@@ -534,6 +533,16 @@ def tax_bucket_label(bucket: str) -> str:
     }.get(bucket, bucket)
 
 
+def _lot_gain(lot: dict) -> float | None:
+    """E*TRADE's gain, or value minus cost when it's missing. None when neither is known."""
+    gain = _as_float(_first(lot, "totalGain"))
+    if gain is not None:
+        return gain
+    cost = _as_float(_first(lot, "totalCost"), 0.0) or 0.0
+    value = _as_float(_first(lot, "marketValue"), 0.0) or 0.0
+    return value - cost if cost > 0 and value > 0 else None
+
+
 def extract_lots(pos: dict) -> list[dict]:
     raw = _first(pos, "PositionLot", "positionLot", default=[]) or []
     if isinstance(raw, dict):
@@ -550,7 +559,7 @@ def extract_lots(pos: dict) -> list[dict]:
             "qty": qty,
             "price": _as_float(_first(lot, "price", "adjPrice")),
             "total_cost": _as_float(_first(lot, "totalCost"), 0.0) or 0.0,
-            "total_gain": _as_float(_first(lot, "totalGain"), 0.0) or 0.0,
+            "total_gain": _lot_gain(lot),
             "market_value": _as_float(_first(lot, "marketValue"), 0.0) or 0.0,
             "acquired": parse_etrade_date(_first(lot, "acquiredDate", "dateAcquired")),
             "term_code": int(term_code) if term_code is not None else None,
@@ -643,25 +652,28 @@ def lot_term_split(holding: dict, as_of: datetime) -> dict:
     """Classify market value / gain as ST, LT, or unknown."""
     lots = holding.get("lots") or []
     st_mv = lt_mv = unk_mv = 0.0
-    st_gain = lt_gain = 0.0
+    st_gain = lt_gain = unk_gain_mv = 0.0
     dates: list[datetime] = []
 
     if lots:
         lot_mv_sum = sum((lot.get("market_value") or 0.0) for lot in lots)
         lot_qty_sum = sum((lot.get("qty") or 0.0) for lot in lots)
         pos_mv = holding.get("market_value") or 0.0
-        pos_gain = holding.get("total_gain") or 0.0
+        pos_gain = holding.get("total_gain")
         for lot in lots:
             mv = lot.get("market_value") or 0.0
-            gain = lot.get("total_gain") or 0.0
+            gain = lot.get("total_gain")
             if lot_mv_sum <= 0 and lot_qty_sum:
                 share = (lot.get("qty") or 0.0) / lot_qty_sum
                 mv = pos_mv * share
-                gain = pos_gain * share
+                gain = None if pos_gain is None else pos_gain * share
             acq = lot.get("acquired")
             term = term_from_lot(lot, as_of)
             if acq is not None:
                 dates.append(acq)
+            if gain is None and term in ("LT", "ST"):
+                unk_gain_mv += mv
+            gain = gain or 0.0
             if term == "LT":
                 lt_mv += mv
                 lt_gain += gain
@@ -676,9 +688,12 @@ def lot_term_split(holding: dict, as_of: datetime) -> dict:
         acq = holding.get("date_acquired")
         term = holding_period(acq, as_of)
         mv = holding.get("market_value") or 0.0
-        gain = holding.get("total_gain") or 0.0
+        gain = holding.get("total_gain")
         if acq is not None:
             dates.append(acq)
+        if gain is None and term in ("LT", "ST"):
+            unk_gain_mv = mv
+        gain = gain or 0.0
         if term == "LT":
             lt_mv, lt_gain = mv, gain
         elif term == "ST":
@@ -702,6 +717,7 @@ def lot_term_split(holding: dict, as_of: datetime) -> dict:
         "unk_mv": unk_mv,
         "st_gain": st_gain,
         "lt_gain": lt_gain,
+        "unk_gain_mv": unk_gain_mv,
         "earliest": min(dates) if dates else None,
         "latest": max(dates) if dates else None,
     }
@@ -1660,6 +1676,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.policy:
         set_active_policy(load_policy(args.policy))
+    load_dotenv(PROJECT_ROOT / ".env")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     try:
         formatted, grand_total, total_positions, _results, as_of = fetch_portfolio_block(

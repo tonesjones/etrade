@@ -76,6 +76,7 @@ class PacketTestCase(unittest.TestCase):
         self.root = Path(directory.name)
         for target, value in (("BRIEFINGS_DIR", self.root / "briefings"),
                               ("OUT_DIR", self.root / "prompts"),
+                              ("PROJECT_ROOT", self.root),  # no real .env
                               ("CONTEXT_PATH", self.root / "context.json"),
                               ("SETUP_LOTS_PATH", self.root / "setup_lots.json")):
             patcher = patch.object(briefing, target, value)
@@ -372,8 +373,8 @@ class InstructionsTests(PacketTestCase):
 
 
 class CliModeTests(PacketTestCase):
-    def run_main(self, argv):
-        results = synthetic_results()
+    def run_main(self, argv, results=None, copies=True, expected=0):
+        results = results or synthetic_results()
         total = sum(r["total_value"] for r in results)
         copied = []
         with (
@@ -383,11 +384,52 @@ class CliModeTests(PacketTestCase):
             patch.object(briefing, "fetch_quotes",
                          return_value=(stub_quotes(results), [])),
             patch.object(briefing, "copy_to_clipboard",
-                         side_effect=lambda text: copied.append(text) or True),
-            patch("builtins.print"),
+                         side_effect=lambda text: copied.append(text) or copies),
+            patch("builtins.print") as self.output,
         ):
-            self.assertEqual(briefing.main(argv), 0)
-        return copied[0]
+            self.assertEqual(briefing.main(argv), expected)
+        return copied[0] if copied else None
+
+    def test_an_incomplete_packet_is_marked_and_leaves_no_snapshot(self):
+        self.run_main([])
+        saved = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        results = synthetic_results()
+        results[1] = results[1] | {"holdings": [], "total_value": 0.0, "error": "HTTP 500"}
+        with patch.object(briefing, "load_prior_observation", return_value=(
+                briefing.observation_snapshot_dict(synthetic_results(), AS_OF), "")):
+            text = self.run_main(["--allow-partial"], results)
+        self.assertTrue(text.startswith("**INCOMPLETE DATA: do not size trades"))
+        self.assertIn("Not loaded: Roth IRA (…2222).", text)
+        self.assertNotIn("position gone", text)
+        partial = self.root / "prompts" / "daily_packet_partial_2026-11-05.md"
+        self.assertEqual(partial.read_text(encoding="utf-8"), text)
+        after = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(after, saved | {partial: partial.read_bytes()})
+
+    def test_a_failed_copy_is_a_failed_run_that_names_the_file(self):
+        for argv, name in (([], "daily_packet_2026-11-05.md"),
+                           (["--full"], "channel_instructions.md"),
+                           (["--instructions"], "channel_instructions.md")):
+            with self.subTest(argv=argv):
+                self.run_main(argv, copies=False, expected=briefing.COPY_FAILED)
+                message = self.output.call_args.args[0]
+                self.assertIn("Could not copy", message)
+                self.assertIn(name, message)
+
+    def test_a_broken_context_file_stops_the_run_before_any_request(self):
+        for content in ('{"watchlist": ["WLA"],}', "[]"):
+            for argv in ([], ["--instructions"]):
+                with self.subTest(content=content, argv=argv):
+                    (self.root / "context.json").write_text(content, encoding="utf-8")
+                    with patch.object(briefing, "fetch_quotes") as fetch:
+                        self.assertIsNone(self.run_main(argv, expected=1))
+                    fetch.assert_not_called()
+                    self.assertIn("context.json", self.output.call_args.args[0])
+        self.assertFalse((self.root / "prompts").exists())
+
+    def test_a_context_file_with_a_byte_order_mark_loads(self):
+        (self.root / "context.json").write_text('{"watchlist": ["WLA"]}', encoding="utf-8-sig")
+        self.assertIn("## Watchlist", self.run_main([]))
 
     def test_default_copies_the_packet_only(self):
         text = self.run_main([])

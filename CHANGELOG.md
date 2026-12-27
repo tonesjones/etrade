@@ -2,6 +2,16 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-27: Fixes from the code audit
+
+- A packet built with `--allow-partial` starts with an INCOMPLETE DATA warning that names the accounts that failed. It no longer saves a snapshot or alert dates, so the next packet doesn't report the missing account's holdings as new.
+- When the clipboard copy fails, `.\daily.cmd` says so and names the file to copy from. Before, it said the packet was on your clipboard.
+- The cheapest-shares line names each ticker when an alert covers several, such as the sleeve ceiling.
+- A second position change on a later day is `NEW`. Before, a repeat of the same kind of change was marked `ongoing`. A change in one of two rows for the same symbol is no longer missed.
+- A `portfolio_context.json` that isn't valid JSON stops the build with a message. Before, the build went on without your watchlist and accepted names. A file saved with a byte order mark now loads.
+- The December harvest total counts a small loss lot bought on the same day as a lot that has its own alert.
+- When E\*TRADE leaves out a lot's gain, the build works it out from the value and the cost, or shows `gain unknown`. Before, it showed `≈ $0`.
+
 ## 2026-12-27: Earnings dates, insider buying, and SEC results
 
 - A new section, Earnings in the next 14 days, lists the holdings and watchlist names that report soon. The dates come from the E\*TRADE quote request the build already makes.

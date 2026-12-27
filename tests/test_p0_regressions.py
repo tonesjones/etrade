@@ -68,6 +68,10 @@ class Top5ExcludesCashTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(
             briefing, "BRIEFINGS_DIR", Path(directory)
         ), patch.object(briefing, "OUT_DIR", Path(directory)), patch.object(
+            briefing, "CONTEXT_PATH", Path(directory) / "context.json"
+        ), patch.object(
+            briefing, "SETUP_LOTS_PATH", Path(directory) / "lots.json"
+        ), patch.object(
             briefing, "load_manual_holdings", return_value=None
         ):
             built = briefing.build_briefing(
@@ -120,6 +124,18 @@ class BackdatedBuildIgnoresNewerSnapshotsTests(unittest.TestCase):
         obs, _label = snapshots.load_prior_observation(early, self.dir)
         self.assertIsNone(snap)
         self.assertIsNone(obs)
+
+
+class DuplicateRowTests(unittest.TestCase):
+    def test_a_change_in_either_of_two_rows_for_one_symbol_is_seen(self):
+        def snap(*quantities):
+            rows = [position("AAA", q * 1000.0, quantity=q) for q in quantities]
+            return snapshots.observation_snapshot_dict(
+                [taxable_result(rows)], datetime(2026, 9, 18, tzinfo=ET))
+
+        [change] = snapshots.observed_changes(snap(50.0, 60.0), snap(10.0, 60.0))
+        self.assertEqual(change["detail"], "qty 70 to 110")
+        self.assertEqual(snapshots.observed_changes(snap(60.0, 10.0), snap(10.0, 60.0)), [])
 
 
 class AccountTypeFallbackTests(unittest.TestCase):
@@ -198,7 +214,9 @@ class PacketContractTests(unittest.TestCase):
             root = Path(directory)
             with patch.object(briefing, "MANUAL_HOLDINGS_PATH", root / "missing.md"), patch.object(
                 briefing, "BRIEFINGS_DIR", root / "briefings"
-            ), patch.object(briefing, "OUT_DIR", root / "prompts"):
+            ), patch.object(briefing, "OUT_DIR", root / "prompts"), patch.object(
+                briefing, "CONTEXT_PATH", root / "context.json"
+            ), patch.object(briefing, "SETUP_LOTS_PATH", root / "lots.json"):
                 result = briefing.build_briefing(
                     holdings, accounts, 1000.0, now, "portfolio", results=results,
                 )

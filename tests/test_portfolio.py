@@ -336,8 +336,8 @@ class BriefingPolicyTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            context, status = briefing.load_portfolio_context(path)
-        self.assertIn("2026-09-08", status)
+            context = briefing.load_portfolio_context(path)
+        self.assertIn("2026-09-08", briefing.format_context_block(context))
         self.assertIn("10+ years", briefing.format_owner_profile(context))
         self.assertIn("FCF yield above 4%", briefing.format_research_records(context))
 
@@ -420,6 +420,8 @@ class BriefingPolicyTests(unittest.TestCase):
             with (
                 patch.object(briefing, "BRIEFINGS_DIR", Path(directory)),
                 patch.object(briefing, "OUT_DIR", Path(directory)),
+                patch.object(briefing, "CONTEXT_PATH", Path(directory) / "context.json"),
+                patch.object(briefing, "SETUP_LOTS_PATH", Path(directory) / "lots.json"),
                 patch.object(briefing, "load_manual_holdings", return_value=None),
             ):
                 packet = briefing.build_packet(
@@ -567,6 +569,12 @@ class BriefingPolicyTests(unittest.TestCase):
         self.assertIn("No margin", briefing.format_context_block(context))
         research = {"research": {"ABC": {"reviewed_at": "2026-09-07"}}}
         self.assertIn("| ABC |", briefing.format_context_block(research | context))
+
+    def test_research_sources_may_be_text_or_missing(self):
+        for sources, shown in (("10-K", "| 10-K |"), (None, "| UNKNOWN |"), (["a", "b"], "a; b")):
+            with self.subTest(sources=sources):
+                text = briefing.format_research_records({"research": {"ABC": {"sources": sources}}})
+                self.assertIn(shown, text)
 
     def test_blank_owner_profile_counts_as_not_supplied(self):
         blank = {"owner_profile": {"horizon": "", "marginal_tax_rate": "UNKNOWN"}}

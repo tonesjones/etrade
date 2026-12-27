@@ -50,7 +50,7 @@ def main(argv=()) -> int:
     if args.instructions:
         build = subprocess.run([sys.executable, builder, "--instructions"])
         if build.returncode:
-            print("The instructions build failed; the clipboard was not updated.", file=sys.stderr)
+            print("The instructions are not on your clipboard.", file=sys.stderr)
             return build.returncode
         print("The instructions are on your clipboard. Paste them once into your Duet channel.")
         return 0
@@ -64,7 +64,7 @@ def main(argv=()) -> int:
     build = subprocess.run([sys.executable, builder, *(["--full"] if args.full else [])])
     if build.returncode:
         print(
-            "Live briefing build failed; the clipboard was not updated by this run.",
+            "The packet is not on your clipboard. The message above says why.",
             file=sys.stderr,
         )
         return build.returncode

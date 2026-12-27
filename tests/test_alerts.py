@@ -168,6 +168,14 @@ class LotAlertTests(AlertTestCase):
         harvest = next(a for a in found.alerts if a.kind == "year_end_harvest")
         self.assertNotIn("2025-12-28", harvest.text)
 
+    def test_year_end_harvest_counts_a_small_lot_bought_on_an_alerted_lots_day(self):
+        results = taxable(lot(5, -1_500.0, "2025-12-28T12:00:00"),
+                          lot(5, -900.0, "2025-12-28T12:00:00"),
+                          lot(5, -300.0, "2026-03-02T12:00:00"))
+        found = self.compute(results=results, as_of=DEC)
+        harvest = next(a for a in found.alerts if a.kind == "year_end_harvest")
+        self.assertIn("-$1,200", harvest.text)
+
     def test_lot_alerts_ask_for_the_lot_table(self):
         found = self.compute(results=taxable(lot(10, 2_500.0, "2025-11-12T12:00:00")))
         self.assertEqual(found.symbols_needing_lots(), {"AAA"})
@@ -301,14 +309,21 @@ class SignalAlertTests(AlertTestCase):
 
         found = self.compute(today_obs=obs(120.0), prior_obs=obs(100.0))
         [alert] = found.alerts
-        self.assertEqual(alert.key, "position:…1111:AAA:QUANTITY_INCREASE")
+        self.assertEqual(alert.key, "position:…1111:AAA:QUANTITY_INCREASE:2026-11-05")
         self.assertIn("qty 100 to 120", alert.text)
         self.assertEqual(self.compute(today_obs=obs(100.0), prior_obs=obs(100.0)).alerts, ())
         self.assertEqual(self.compute(today_obs=obs(120.0)).alerts, ())  # no prior snapshot
         small = self.compute(today_obs=obs(120.0, 3_000.0), prior_obs=obs(100.0, 2_500.0))
         self.assertEqual(small.alerts, ())  # under the market-value floor on both days
         gone = self.compute(today_obs={"positions": []}, prior_obs=obs(100.0))
-        self.assertEqual([a.key for a in gone.alerts], ["position:…1111:AAA:POSITION_DISAPPEARED"])
+        self.assertEqual([a.key for a in gone.alerts],
+                         ["position:…1111:AAA:POSITION_DISAPPEARED:2026-11-05"])
+        # The same kind of change on the next day is NEW again.
+        seen = alerts.track_first_seen(found, {}, NOV.date())
+        next_day = NOV + timedelta(days=1)
+        again = self.compute(today_obs=obs(150.0), prior_obs=obs(120.0), as_of=next_day)
+        seen = alerts.track_first_seen(again, seen, next_day.date())
+        self.assertIn("**NEW · AAA:**", briefing.format_act_today(again, seen, [], next_day))
         cash = self.compute(today_obs=obs(2.0, 90_000.0, "SGOV"),
                             prior_obs=obs(1.0, 90_000.0, "SGOV"))
         self.assertEqual(cash.alerts, ())
@@ -337,6 +352,16 @@ class SellLineTests(AlertTestCase):
         self.assertIn("taxable …1111 lot 2026-08-01, 10 sh, tax -16.7% of proceeds", line)
         self.assertNotIn("2026-09-01", line)  # only three legs
         self.assertEqual(alerts.format_sell_line([]), "")
+
+    def test_the_sell_line_names_tickers_when_the_alert_covers_several(self):
+        rows = [holding("AMD", 210_000, 21.0), holding("NVDA", 200_000, 20.0)]
+        results = [account("Brokerage (…1111)", "taxable", *(
+            position(s, 10, 100.0, [lot(10, gain, "2026-08-01T12:00:00")])
+            for s, gain in (("AMD", -100.0), ("NVDA", -300.0))))]
+        text = briefing.format_act_today(self.compute(rows, results=results), {}, results, NOV)
+        self.assertIn("NVDA taxable …1111 lot 2026-08-01, 10 sh, tax -10.0% of proceeds; "
+                      "AMD taxable …1111 lot 2026-08-01", text)
+        self.assertIn("first: taxable …1111", text)  # a single-name alert doesn't repeat it
 
     def test_only_a_new_sell_candidate_gets_a_sell_line(self):
         rows = [holding("AAA", 210_000, 21.0)]
