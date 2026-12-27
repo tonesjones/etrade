@@ -10,7 +10,6 @@
   "drawdown_steps_pct": [10, 20, 30],
   "buy_zone": {"min_drop_from_high_pct": 25.0},
   "risk_off_glide_pct": 35.0,
-  "st_gain_flag_dollars": 500.0,
   "lt_gain_flag_dollars": 2000.0,
   "trim_rules": {
     "single_name_hard_cap_pct": 20.0,
@@ -20,8 +19,6 @@
   "sleeves": {
     "direct_ai_semi": ["AMD", "MU", "NVDA", "TSM", "CRWV", "NBIS"],
     "broad_ai_cycle": ["AMD", "MU", "NVDA", "TSM", "CRWV", "NBIS", "GOOGL", "GOOG", "MSFT", "META", "AMZN", "CEG", "ANT", "BE"],
-    "crypto": ["BMNR", "ETHA"],
-    "payments": ["MA"],
     "broad_index": ["VOO"]
   },
   "share_classes": {"GOOG": "GOOGL"},

@@ -145,7 +145,6 @@ Done when:
 
 - Backtest the Band + BX rules before changing a width, a threshold, or the BX formula, or letting a red weekly band block `SETUP`.
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
-- Remove the dead helpers: `tax_bucket_label()`, `format_taxable_cost_table()`, and `portfolio_policy.POLICY`.
 - Declare `requests` as a dependency, and keep the dependency list in `pyproject.toml` only.
 - Delete the stale local branches and `Etrade-feat-trim-rules.bundle`.
 

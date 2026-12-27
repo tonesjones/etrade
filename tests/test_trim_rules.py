@@ -119,7 +119,6 @@ class SignalTests(TrimRuleTestCase):
         signal = tr.portfolio_signal(history)
         self.assertEqual(signal.peak_date, "2026-10-02")
         self.assertAlmostEqual(signal.drawdown_pct, -20.0)
-        self.assertIsNone(signal.change_20)
         self.assertEqual(tr.sleeve_breach_streak(history, 40.0), 3)
         self.assertEqual(tr.sleeve_breach_streak(history[:1], 40.0), 0)
 

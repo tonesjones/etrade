@@ -74,7 +74,6 @@ class PortfolioPolicy:
     analyze_market_value_floor: float
     harvest_loss_dollars: float
     risk_off_glide_pct: float
-    st_gain_flag_dollars: float
     lt_gain_flag_dollars: float
     cash_symbols: frozenset[str]
     sleeves: dict[str, tuple[str, ...]]
@@ -129,9 +128,7 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
         or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x <= 0 for x in steps)
     ):
         raise ValueError("drawdown_steps_pct must be a non-empty list of numbers above 0")
-    required_sleeves = {
-        "direct_ai_semi", "broad_ai_cycle", "crypto", "payments", "broad_index"
-    }
+    required_sleeves = {"direct_ai_semi", "broad_ai_cycle", "broad_index"}
     sleeves = raw.get("sleeves") or {}
     missing = required_sleeves - set(sleeves)
     if missing:
@@ -144,7 +141,6 @@ def load_policy(path: Path = DEFAULT_POLICY_PATH) -> PortfolioPolicy:
         analyze_market_value_floor=float(raw["analyze_market_value_floor"]),
         harvest_loss_dollars=float(raw["harvest_loss_dollars"]),
         risk_off_glide_pct=float(raw["risk_off_glide_pct"]),
-        st_gain_flag_dollars=float(raw.get("st_gain_flag_dollars", 500.0)),
         lt_gain_flag_dollars=float(raw.get("lt_gain_flag_dollars", 2000.0)),
         cash_symbols=frozenset(str(s).upper() for s in raw["cash_symbols"]),
         sleeves={k: tuple(str(s).upper() for s in v) for k, v in sleeves.items()},
@@ -177,11 +173,3 @@ def set_active_policy(policy: PortfolioPolicy) -> PortfolioPolicy:
     previous = active_policy()
     _active = policy
     return previous
-
-
-def __getattr__(name: str):
-    # Backwards-compatible `from portfolio_policy import POLICY`, resolved lazily
-    # so importing this module never reads the JSON file by itself.
-    if name == "POLICY":
-        return active_policy()
-    raise AttributeError(name)

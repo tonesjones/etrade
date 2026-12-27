@@ -236,7 +236,7 @@ class PolicySwapTests(unittest.TestCase):
         previous = portfolio_policy.set_active_policy(tighter)
         try:
             self.assertIn("**1%**", briefing.render_instructions({}))
-            self.assertIs(portfolio_policy.POLICY, tighter)
+            self.assertIs(portfolio_policy.active_policy(), tighter)
         finally:
             portfolio_policy.set_active_policy(previous)
 
