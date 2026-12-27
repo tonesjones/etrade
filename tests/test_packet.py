@@ -4,6 +4,7 @@ import json
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -81,7 +82,8 @@ class PacketTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         for target, value in (("load_manual_holdings", None),
-                              ("fetch_history", ({}, [])), ("fetch_sectors", {})):
+                              ("fetch_history", ({}, [])), ("fetch_sectors", {}),
+                              ("fetch_financials", ({}, []))):
             patcher = patch.object(briefing, target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -249,6 +251,52 @@ class PacketBuildTests(PacketTestCase):
         snap, label = briefing.load_prior_snapshot(AS_OF, briefings, prompts)
         self.assertEqual(
             (snap["date"], label), ("2026-11-02", "daily_briefing_prompt_2026-11-02.md"))
+
+
+class EarningsTests(PacketTestCase):
+    TODAY = AS_OF.date()
+
+    def lines(self, days, held=(), watched=()):
+        quotes = {
+            s: replace(quote(s), next_earnings=None if n is None else self.TODAY + timedelta(n))
+            for s, n in days.items()
+        }
+        return briefing.format_earnings(
+            quotes, set(held), set(watched), self.TODAY).splitlines()
+
+    def test_names_are_grouped_by_date_inside_the_window(self):
+        lines = self.lines(
+            {"AAA": 7, "BBB": 7, "CCC": 0, "DDD": 1, "EEE": 14, "FFF": 15},
+            held=["AAA", "CCC", "EEE", "FFF"], watched=["AAA", "BBB", "DDD"])
+        self.assertEqual(lines, [
+            "- 2026-11-05 (today): CCC (held)",
+            "- 2026-11-06 (in 1 day): DDD (watchlist)",
+            "- 2026-11-12 (in 7 days): AAA (held), BBB (watchlist)",
+            "- 2026-11-19 (in 14 days): EEE (held)",
+        ])
+
+    def test_a_missing_or_past_date_is_left_out(self):
+        lines = self.lines({"AAA": 30, "BBB": None, "CCC": -3}, held=["AAA", "BBB", "CCC"])
+        self.assertEqual(lines, [])
+
+    def test_no_dates_at_all_is_one_line_with_or_without_quotes(self):
+        self.assertEqual(self.lines({"AAA": None, "BBB": None}, held=["AAA", "BBB"]),
+                         ["- E*TRADE returned no coming earnings dates."])
+        self.assertEqual(self.lines({}, held=["AAA"]),
+                         ["- E*TRADE returned no coming earnings dates."])
+        self.assertEqual(self.lines({}), [])
+        self.assertEqual(self.lines({"SPY": None}), [])  # a market line, not a holding
+
+    def test_the_section_reaches_the_packet(self):
+        results = synthetic_results()
+        quotes = stub_quotes(results)
+        for symbol in quotes:
+            quotes[symbol] = replace(quotes[symbol], next_earnings=date(2027, 2, 1))
+        self.assertNotIn("## Earnings", self.build(results, quotes).packet)
+        quotes["T01"] = replace(quotes["T01"], next_earnings=date(2026, 11, 10))
+        packet = self.build(results, quotes).packet
+        self.assertIn(
+            "## Earnings in the next 14 days\n\n- 2026-11-10 (in 5 days): T01 (held)\n", packet)
 
 
 class StockPlanSectionTests(PacketTestCase):

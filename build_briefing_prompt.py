@@ -70,9 +70,16 @@ from market_calendar import last_completed_session, last_trading_day
 from market_data import MARKET_SYMBOLS, MAX_QUOTE_AGE_DAYS, Quote, fetch_quotes, is_stale
 from portfolio_policy import active_policy, load_policy, set_active_policy
 from price_history import fetch_history, fetch_sectors
+from sec_financials import EMAIL_KEY, contact_email, fetch_financials
 from setup_lots import load_setup_lots
 from trim_rules import load_snapshot_history, portfolio_signal
-from watchlist import evaluate_watchlist, format_watchlist, parse_watchlist
+from watchlist import (
+    KEY_PREFIX,
+    SEC_PREFIX,
+    evaluate_watchlist,
+    format_watchlist,
+    parse_watchlist,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUT_DIR = PROJECT_ROOT / "prompts"
@@ -686,6 +693,30 @@ def format_cash_by_account(results) -> str:
     return "\n".join(lines) or "_No cash or cash equivalents in the API accounts._"
 
 
+EARNINGS_WINDOW_DAYS = 14
+
+
+def format_earnings(quotes: dict[str, Quote], held: set[str], watched: set[str], today) -> str:
+    """Names that report soon, by date. One warning line when E*TRADE gave no dates at all."""
+    names = sorted(held | watched)
+    dates = {
+        s: day for s in names
+        if s in quotes and (day := quotes[s].next_earnings) and day >= today
+    }
+    if names and not dates:
+        return "- E*TRADE returned no coming earnings dates."
+    by_day: dict = defaultdict(list)
+    for symbol, day in dates.items():
+        if (day - today).days <= EARNINGS_WINDOW_DAYS:
+            by_day[day].append(f"{symbol} ({'held' if symbol in held else 'watchlist'})")
+    lines = []
+    for day in sorted(by_day):
+        days = (day - today).days
+        when = "today" if days == 0 else f"in {days} day{'s' if days > 1 else ''}"
+        lines.append(f"- {day.isoformat()} ({when}): {', '.join(by_day[day])}")
+    return "\n".join(lines)
+
+
 MAX_PROBLEMS_SHOWN = 4
 
 
@@ -777,6 +808,7 @@ def build_briefing(
     prior_observation, _ = load_prior_observation(as_of, BRIEFINGS_DIR)
     context = load_portfolio_context()[0]
     watch_entries = parse_watchlist(context)
+    watched = {entry.symbol for entry in watch_entries}
     held = {
         h["symbol"] for h in holdings
         if not is_cash_symbol(h["symbol"]) and " " not in h["symbol"]
@@ -804,16 +836,34 @@ def build_briefing(
     zone = evaluate_watchlist(watch_entries, quotes, as_of.date())
     for key in zone.keys():
         first_seen[key] = saved_state.get(key, as_of.date().isoformat())
+    # A day without a quote doesn't end a stay in the zone.
+    for key in (prefix + s for s in zone.missing for prefix in (KEY_PREFIX, SEC_PREFIX)):
+        if key in saved_state:
+            first_seen[key] = saved_state[key]
 
     saved_band = load_band_state(OUT_DIR / BAND_STATE_NAME)
     sectors = saved_band.sectors
     histories, history_problems = {}, []
     if live_build:
         histories, history_problems = fetch_history(
-            held | {entry.symbol for entry in watch_entries}, as_of, quotes
+            held | watched, as_of, quotes
         )
         sectors = fetch_sectors(histories, sectors)
     today = as_of.date()
+    financials, financial_problems = {}, []
+    if live_build:
+        # Shown once per stay in the zone, because the channel keeps earlier packets.
+        # A name shown today is asked for again, so a same-day rebuild carries it too.
+        in_zone = [entry.symbol for entry, _quote in zone.in_zone]
+        shown = {
+            symbol: day for symbol in in_zone
+            if (day := saved_state.get(SEC_PREFIX + symbol, "")) and day < today.isoformat()
+        }
+        financials, financial_problems = fetch_financials(
+            [symbol for symbol in in_zone if symbol not in shown], today
+        )
+        shown |= dict.fromkeys(financials, today.isoformat())
+        first_seen |= {SEC_PREFIX + symbol: day for symbol, day in shown.items()}
     readings = [read_symbol(symbol, series, today) for symbol, series in histories.items()]
     band_state = next_state(saved_band, readings, sectors, held, today)
     setup_lots, lot_problems = load_setup_lots(SETUP_LOTS_PATH)
@@ -865,7 +915,13 @@ def build_briefing(
         cash_section=_section("Cash to deploy", format_cash_by_account(results)),
         watchlist_section=_section(
             "Watchlist in a buy zone",
-            format_watchlist(zone, holdings, first_seen, as_of.date()),
+            format_watchlist(
+                zone, holdings, first_seen, today, financials, financial_problems
+            ),
+        ),
+        earnings_section=_section(
+            f"Earnings in the next {EARNINGS_WINDOW_DAYS} days",
+            format_earnings(quotes, held, watched, today),
         ),
         market_section=_section(
             "Market", format_market(quotes, quote_problems, history, as_of)
@@ -995,6 +1051,8 @@ def _run(args) -> int:
     print(f"Also:                      {latest}")
     print(f"Total liquid:              ${grand_total:,.0f}")
     print(f"Positions:                 {npos}")
+    if not contact_email():
+        print(f"SEC history:               off ({EMAIL_KEY} isn't set in .env)")
     if clipped:
         print(
             "Clipboard:                 INSTRUCTIONS + PACKET copied" if args.full

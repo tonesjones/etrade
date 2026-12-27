@@ -16,6 +16,8 @@
 
 {watchlist_section}
 
+{earnings_section}
+
 {market_section}
 
 {stock_plan_section}
