@@ -13,6 +13,7 @@ from datetime import date
 from briefing_formatting import fmt_weight
 from market_data import Quote, is_stale
 from portfolio_policy import active_policy
+from sec_financials import Financials, format_financials
 
 KEY_PREFIX = "buy_zone:"
 TICKER = re.compile(r"^[A-Z][A-Z0-9]{0,5}([.-][A-Z0-9]{1,2})?$")
@@ -76,7 +77,12 @@ def evaluate_watchlist(
 
 
 def format_watchlist(
-    result: ZoneResult, holdings: list[dict], first_seen: dict[str, str], today: date
+    result: ZoneResult,
+    holdings: list[dict],
+    first_seen: dict[str, str],
+    today: date,
+    financials: dict[str, Financials] | None = None,
+    financial_problems=(),
 ) -> str:
     """Section body, or an empty string when nothing is in the zone or missing."""
     if not result.in_zone and not result.missing:
@@ -104,6 +110,10 @@ def format_watchlist(
         status = "NEW." if seen >= today.isoformat() else f"In the zone since {seen}."
         label = f" ({', '.join(tags)})" if tags else ""
         lines.append(f"- **{entry.symbol}**{label}: {', '.join(parts)}. {status}")
+        if financials and entry.symbol in financials:
+            lines += format_financials(financials[entry.symbol])
+    if financial_problems:
+        lines.append(f"- No SEC history: {'; '.join(financial_problems)}.")
     if result.missing:
         lines.append(f"- No price data: {', '.join(result.missing)}.")
     return "\n".join(lines)

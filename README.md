@@ -78,11 +78,12 @@ The packet is data only. A section with nothing in it is left out, except Act to
 | Lots behind today's alerts | The taxable lot table, only for names with a sale-candidate or lot alert. |
 | Cash to deploy | `CASH` and cash equivalents in each funded account. |
 | Watchlist in a buy zone | Watchlist names in the buy zone, with their 52-week high and low and the P/E. See [Watch for buy zones](#watch-for-buy-zones). |
+| Earnings in the next 14 days | Holdings and watchlist names that report soon, from E\*TRADE. The dates can be estimates. A company with no coming date is named on one line, and funds are left out once Yahoo Finance identifies them. |
 | Market | SPY, QQQ, and SMH: last price, the day's change, and distance from the 52-week high. Then the portfolio drawdown from its tracked peak. If a quote request fails, one `Quotes unavailable` line gives the reason. |
 | Stock plan | A short Synopsys supplement. The lot table appears only when SNPS has an alert. |
 | Band + BX pullback check | A pullback grade for each holding and watchlist name, and a dip or breakdown status for each holding. See [Read the Band + BX check](#read-the-band--bx-check). |
 
-Prices come from E\*TRADE's read-only market quote API, in one request batch per 25 symbols on each live build. The packet uses these quote fields: `lastTrade`, `changeClosePercentage`, `high52`, `low52`, `week52HiDate`, and `pe`. A `pe` of 0, which ETFs report, counts as missing. The build fetches your holdings, SPY, QQQ, SMH, and the watchlist. It writes no price cache. The Band + BX check adds daily history from Yahoo Finance.
+Prices come from E\*TRADE's read-only market quote API, in one request batch per 25 symbols on each live build. The packet uses these quote fields: `lastTrade`, `changeClosePercentage`, `high52`, `low52`, `week52HiDate`, `pe`, and `nextEarningDate`. A `pe` of 0, which ETFs report, counts as missing. The build fetches your holdings, SPY, QQQ, SMH, and the watchlist. It writes no price cache. The Band + BX check adds daily history from Yahoo Finance.
 
 Alert kinds:
 
@@ -207,6 +208,23 @@ Each line is marked `NEW` the first day the name is in the zone, then `In the zo
 
 Each batch of 25 symbols is one quote request, so a long watchlist adds little.
 
+### Add revenue and margin history
+
+To show each buy-zone name's results from its SEC filings, set `SEC_CONTACT_EMAIL` in `.env` to an address you're willing to give the SEC:
+
+```env
+SEC_CONTACT_EMAIL=you@example.com
+```
+
+The data is free and needs no account, but the SEC asks automated clients for a contact address. The build sends the address to sec.gov with each request. Without it, the build makes no SEC request, and the run summary says `SEC history: off`.
+
+Each name gets up to two more lines:
+
+- **Fiscal years:** revenue and gross, operating, and net margin for up to five years, oldest first. A dash means the filing doesn't report the figure.
+- **Quarter:** the latest quarter's revenue change on the year-ago quarter, and the operating margin for both. The line appears only when the quarter is newer than the last fiscal year. Most foreign companies don't file quarterly figures in this data, so they have no such line.
+
+Amounts are in the currency the company reports in most. If a request fails, or a company has no recent annual revenue in the data, a `No SEC history` line says so and the build continues.
+
 ## Read the Band + BX check
 
 The last packet section pairs a daily trend band with weekly momentum. Both are stand-in estimates for the THT Smart Money Band and BXTrender, so confirm on the THT chart before you act.
@@ -297,6 +315,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 - Share the packet and instructions only with a model service you trust to receive your portfolio data. Keep generated files out of public gists and other unintended destinations.
 - `etrade_auth.py` saves tokens to `.env` without printing them. Pass `--no-write-env` with `--print-tokens` only when you need to handle tokens by hand.
 - Each live build sends the ticker symbols you hold and watch to Yahoo Finance, for price history. It sends no quantities, values, or account data.
+- If you set `SEC_CONTACT_EMAIL`, a live build with a watchlist name in a buy zone sends that address and the company's SEC number to sec.gov. It sends nothing else about you.
 - The OAuth tokens could authorize E\*TRADE's trading APIs. This code never calls an order endpoint. It uses OAuth login and read-only account, position, tax-lot, balance, and quote requests.
 
 ## Files
@@ -311,6 +330,7 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | `watchlist.py` | Reads the watchlist and finds the names in the buy zone. |
 | `trim_rules.py` | Snapshot-history signals and the lowest-tax sell order. |
 | `market_data.py` | Quotes from E\*TRADE's market API: last price, day change, 52-week range, and P/E. |
+| `sec_financials.py` | Revenue and margin history from SEC filings, for watchlist names in a buy zone. |
 | `price_history.py` | Daily bars and sector names from Yahoo Finance, for the Band + BX check. |
 | `band_bx.py` | Band + BX calculation, grades, statuses, flips, and section text. |
 | `market_calendar.py` | NYSE holidays and session times. |

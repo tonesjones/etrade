@@ -35,6 +35,7 @@ class Quote:
     low52: float | None
     pe: float | None
     as_of: datetime
+    next_earnings: date | None = None
 
     @property
     def from_52w_high(self) -> float:
@@ -65,6 +66,14 @@ def _day(value) -> date | None:
     return parsed.date() if parsed else None
 
 
+def _earnings_day(value) -> date | None:
+    """E*TRADE documents mm/dd/yyyy. Its other dates are epoch numbers, so accept both."""
+    try:
+        return datetime.strptime(str(value).strip(), "%m/%d/%Y").date()
+    except ValueError:
+        return _day(value)
+
+
 def _parse_item(item: dict) -> Quote | None:
     product = _quote_value(item, "Product")
     symbol = str(_quote_value(product, "symbol") or "").strip().upper()
@@ -85,6 +94,7 @@ def _parse_item(item: dict) -> Quote | None:
         low52=_positive(_quote_value(detail, "low52")),
         pe=_positive(_quote_value(detail, "pe")),
         as_of=as_of,
+        next_earnings=_earnings_day(_quote_value(detail, "nextEarningDate")),
     )
 
 
@@ -142,7 +152,8 @@ def fetch_quotes(symbols, market_api=None) -> tuple[dict[str, Quote], list[str]]
         try:
             response = _retry_read(
                 lambda batch=batch: market_api.get_quote(
-                    batch, detail_flag="all", resp_format="json"
+                    batch, detail_flag="all", require_earnings_date=True,
+                    resp_format="json",
                 )
             )
         except Exception as exc:

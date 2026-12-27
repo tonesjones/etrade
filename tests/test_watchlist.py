@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from test_packet import AS_OF, PacketTestCase, quote, stub_quotes, synthetic_results
 
 import build_briefing_prompt as briefing
+import sec_financials
 import watchlist
 from portfolio_policy import load_policy
 
@@ -57,6 +58,22 @@ class ZoneTests(WatchlistTestCase):
         self.assertNotIn("(", wlb.split(":")[0])
         self.assertNotIn("200d", section)
         self.assertNotIn("RSI", section)
+
+    def test_sec_history_is_fetched_for_zone_names_only(self):
+        year = sec_financials.Results(date(2025, 12, 31), 2e9, None, 10.0, 8.0)
+        found = {"WLA": sec_financials.Financials("USD", (year,))}
+        reply = (found, ["WLB: HTTPError 404"])
+        with patch.object(briefing, "fetch_financials", return_value=reply) as fetch:
+            packet = self.build_with(["WLA", "WLB", "WLC"],
+                                     [tech("WLA"), tech("WLB"), tech("WLC", drop=-5.0)]).packet
+            asked = list(fetch.call_args.args[0])
+        self.assertEqual(sorted(asked), ["WLA", "WLB"])
+        lines = self.section(packet).splitlines()
+        row = next(i for i, line in enumerate(lines) if "**WLA**" in line)
+        self.assertEqual(
+            lines[row + 1], "  - Fiscal years ended 2025-12 (USD): revenue 2.0B; "
+            "operating margin 10%; net margin 8%.")
+        self.assertIn("- No SEC history: WLB: HTTPError 404.", lines)
 
     def test_out_of_zone_names_are_left_out(self):
         extra = [tech("WLA", drop=-24.0), tech("WLB", drop=5.0)]

@@ -53,7 +53,8 @@ class ParseTests(unittest.TestCase):
         self.assertAlmostEqual(b.from_52w_high, -20.0)
         self.assertEqual(a.high52_date, datetime.fromtimestamp(EPOCH_HIGH, tz=ET).date())
         self.assertEqual(a.as_of, datetime.fromtimestamp(EPOCH_NOW, tz=ET))
-        api.get_quote.assert_called_once_with(["AAA", "BBB"], detail_flag="all", resp_format="json")
+        api.get_quote.assert_called_once_with(
+            ["AAA", "BBB"], detail_flag="all", require_earnings_date=True, resp_format="json")
 
     def test_single_quote_dict_and_missing_optional_fields(self):
         bare = item("AAA")
@@ -65,6 +66,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual((quote.pe, quote.low52, quote.high52_date, quote.change_pct),
                          (None, None, None, None))
+
+    def test_next_earnings_date(self):
+        cases = {"11/12/2026": date(2026, 11, 12), EPOCH_NOW: date(2026, 10, 26),
+                 "": None, None: None, 0: None, "soon": None}
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                one = item("AAA")
+                one["All"]["nextEarningDate"] = raw
+                quotes, _ = md.fetch_quotes(["AAA"], api_returning(response(one)))
+                self.assertEqual(quotes["AAA"].next_earnings, expected)
 
     def test_bad_symbol_message_becomes_a_problem(self):
         api = api_returning(response(item("AAA"), messages=["Invalid symbol ZZZZ"]))
@@ -105,7 +116,8 @@ class FetchTests(unittest.TestCase):
     def test_cash_and_spaced_symbols_are_skipped_and_duplicates_merged(self):
         api = api_returning(response(item("AAA")))
         quotes, _ = md.fetch_quotes(["aaa", "AAA", "CASH", "SGOV", "AAA 261218C00100000", ""], api)
-        api.get_quote.assert_called_once_with(["AAA"], detail_flag="all", resp_format="json")
+        api.get_quote.assert_called_once_with(
+            ["AAA"], detail_flag="all", require_earnings_date=True, resp_format="json")
         self.assertEqual(list(quotes), ["AAA"])
         api = Mock()
         self.assertEqual(md.fetch_quotes(["CASH", "XYZ 1"], api), ({}, []))

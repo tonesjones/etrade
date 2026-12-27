@@ -133,11 +133,18 @@ Done when:
 - The instructions explain the Band + BX check and settle a clash between a limit and a preference.
 - One name's newer close doesn't end another name's `RECOVERY`.
 
+### 12. Earnings dates, insider buying, and SEC results (owner request, 2026-12-27)
+
+Done when:
+- The packet lists holdings and watchlist names that report within 14 days, from E*TRADE quotes.
+- The instructions ask for open-market insider purchases on buy-zone names, as context only.
+- A buy-zone name shows its revenue and margin history when `SEC_CONTACT_EMAIL` is set. Without it, the build makes no SEC request.
+- One live `.\daily.cmd` run shows the earnings dates and one SEC history.
+
 ### Nice later
 
 - Backtest the Band + BX rules before changing a width, a threshold, or the BX formula, or letting a red weekly band block `SETUP`.
 - Wash-sale windows from recent loss sales, read from the transactions API, so ideas never suggest buying back inside 30 days. The old parser is in git history.
-- Pull earnings dates from a data source instead of model research.
 - Remove the dead helpers: `tax_bucket_label()`, `format_taxable_cost_table()`, and `portfolio_policy.POLICY`.
 - Declare `requests` as a dependency, and keep the dependency list in `pyproject.toml` only.
 - Delete the stale local branches and `Etrade-feat-trim-rules.bundle`.
