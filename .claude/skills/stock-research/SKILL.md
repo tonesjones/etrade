@@ -37,16 +37,17 @@ Make an empty scratch folder outside the repository. Start both subagents in one
 
 **Numbers, `model: haiku`, under 600 words**
 
-- From the newest annual and quarterly SEC filings: revenue and growth, gross and operating margin, net income, operating cash flow, capital spending, cash, debt, and diluted shares.
+- From the newest annual and quarterly SEC filings: revenue and growth, gross and operating margin, net income, operating cash flow, capital spending, cash, and debt. Show the latest quarter's revenue against the quarter before it as well as the year-ago quarter.
+- Shares outstanding, plus all stock options and unvested stock awards. Many filings leave these out of the share count, and a company with a loss leaves them out of diluted shares. Give the count of each and its date.
 - Each customer above 10% of revenue, one-off or non-operating items in net income, and debt or leases signed after the last balance sheet.
 - `https://data.sec.gov/submissions/CIK<10 digits>.json` lists the filings, and `https://data.sec.gov/api/xbrl/companyfacts/CIK<10 digits>.json` holds the figures. Read them with `curl` and a generic User-Agent. Take growth from two periods in the same filing. `www.sec.gov` often returns an error page to `curl`, so read its documents with WebFetch.
 - Mark each figure "SEC" or "secondary source".
-- Market cap, EV, and P/S, P/E and EV/sales, with the inputs shown. The same ratios for two or three listed companies in the business that brings in the most revenue. Get their prices with the step 1 command.
+- Market cap on shares outstanding, and again with options and stock awards counted. EV, and P/S, P/E and EV/sales, with the inputs shown. The same ratios for two or three listed companies in the business that brings in the most revenue. Get their prices with the step 1 command.
 
 **Earnings and news, `model: sonnet`, under 700 words**
 
-- The latest results and call: what beat or missed, guidance, and what management stressed.
-- Analyst expectations for the next quarter and year, with the date of each.
+- The latest results and call: what beat or missed, guidance, and what management stressed. Always give revenue growth on the previous quarter for the last few quarters, and say whether it is speeding up or slowing down.
+- Analyst expectations for the next quarter and year, and the average price target, with the date of each. Check two sources for the target and use the newest.
 - Who the largest customers are, and whether they can cancel.
 - Material news from the last 90 days: contracts, regulation, lawsuits, management, offerings, insider trades.
 - Dated events ahead: next earnings (say confirmed or estimated), lockup releases, votes, rulings, launches.
