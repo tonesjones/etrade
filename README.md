@@ -278,6 +278,18 @@ The names are your holdings, SNPS when you keep a stock-plan file, and the `watc
 
 Daily history and sector names come from Yahoo Finance's public endpoints, because E\*TRADE's API has no history. The endpoints are unofficial and can change. If a request fails, or a price is more than 10% from the E\*TRADE quote, the name moves to a `No price history` line and the build continues.
 
+## Research one stock
+
+In a Claude thread that has this repository, ask about a company or ticker, for example "I'm interested in buying SpaceX, tell me about the stock". The `stock-research` skill in `.claude/skills/` collects the filings, earnings, and news, argues against buying, and replies with a Buy, Wait, or Pass view. It doesn't read your holdings and places no order.
+
+The report includes the Band + BX check. To run that check alone for any ticker, with no E\*TRADE login:
+
+```powershell
+python bx_check.py AAPL
+```
+
+It sends only the ticker to Yahoo Finance and saves nothing. A Claude cloud environment must allow the host `query1.finance.yahoo.com`.
+
 ## Include stock-plan shares that the API doesn't return
 
 The E\*TRADE API doesn't return the Synopsys stock-plan account. Record those lots in `docs/manual-stock-plan-holdings.md`. Git ignores the file. The build reads its `SNPS` rows and adds a short supplement to the packet:
@@ -333,6 +345,8 @@ The local output is your real portfolio: dollar values, cost basis, lots, and th
 | `sec_financials.py` | Revenue and margin history from SEC filings, for watchlist names in a buy zone. |
 | `price_history.py` | Daily bars and sector names from Yahoo Finance, for the Band + BX check. |
 | `band_bx.py` | Band + BX calculation, grades, statuses, flips, and section text. |
+| `bx_check.py` | Band + BX check for any one ticker, with no E\*TRADE login. |
+| `.claude/skills/stock-research/` | Claude skill that researches one stock. |
 | `market_calendar.py` | NYSE holidays and session times. |
 | `setup_lots.py` | Reads the tagged lots in `setup_lots.json`. |
 | `setup_lots.example.json` | Format of a tagged lot, with placeholders. |
