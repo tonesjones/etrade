@@ -2,6 +2,11 @@
 
 Changes that affect how you run the briefing, newest first. Pull request numbers link the details.
 
+## 2026-12-29: Research one stock
+
+- A new Claude skill, `stock-research`, answers a question such as "I'm interested in buying SpaceX" with a short Buy, Wait, or Pass report. See [Research one stock](README.md#research-one-stock).
+- `python bx_check.py TICKER` runs the Band + BX check for any ticker without an E\*TRADE login. The daily packet is unchanged.
+
 ## 2026-12-27: Key metrics in the research notes
 
 - The channel instructions show the `key_metrics` of each `research` record in `portfolio_context.json`. Before, the build ignored that field. If you use it, run `.\daily.cmd --instructions` and paste the result into your channel.
